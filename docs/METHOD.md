@@ -6,7 +6,7 @@ This is the full description of what the bench does and records. The [README](..
 
 For each AI-generated sample in `corpus/`:
 
-1. **Rounds, quota and time to reversal**: how many rewrite rounds, how many Sapling characters and how many seconds it takes before Sapling's detector scores the text as human (`ai_prob` below the threshold, 0.5 by default).
+1. **Rounds, quota and time to reversal**: how many rewrite rounds, how many Sapling characters and how many seconds it takes before Sapling's detector scores the text as human (`ai_prob` below the pass line, `--threshold`: 0.5 by default, allowed 0.1 to 0.5).
 2. **Content cost**: numbers changed, proper nouns lost and junk inserted along the way. A reversal that damages content is recorded as `passed = no` even when the detector says human (`detector_pass = yes`).
 3. **How long the pass holds**: the passed text is scored again right away (`--stability-repeats`, default 2), then again on later days with `--recheck`. `results/stability.csv` holds every check, and `--summary` reports when each pass flipped back to AI, or how long it has held. If a pass flips, `detector_version` shows whether Sapling shipped a new detector or the same version changed its answer.
 
@@ -24,7 +24,7 @@ Every file in `corpus/` is AI-generated text made for the test, with an entry in
 | Round 1 | Rewrite the whole document with the T5 paraphraser (`humarin/chatgpt_paraphraser_on_T5_base`) through the fact lock, diversity 0.7, then score again | 1 x text length |
 | Round 2..N | Take the latest sentence scores, rewrite the `--top-k` (default 3) highest-probability sentences (diversity 0.9, same fact lock), splice them back in at Sapling's offsets, score again. If Sapling returned no sentence scores, rewrite the whole document again instead and log `sent_mode = doc_only` | 1 x text length |
 | No-op | If a rewrite returns the text unchanged (for example because the fact lock refused every rewritten sentence), the attempt is logged with `rewriter_noop = true`, isn't counted as a round, and isn't scored (the score can't change). Three no-ops in a row stop the sample with a note | 0 |
-| Stop | When `ai_prob` < threshold, or after `--max-rounds` counted rounds (default 10, allowed 3 to 20). A sample stops as soon as it passes, so the cap only costs anything on samples that don't | |
+| Stop | When `ai_prob` < the pass line (`--threshold`, default 0.5, allowed 0.1 to 0.5; give `0.3`, `30` or `30%`), or after `--max-rounds` counted rounds (default 10, allowed 3 to 20). A sample stops as soon as it passes, so the cap only costs anything on samples that don't | |
 | Stability | If it passed: score the same final text `--stability-repeats` times | 1 x text length each |
 | Later | A plain `./run.sh` re-checks every passed output whose last check is 20 hours old or more; `./run.sh --recheck` re-checks all of them now | 1 x text length each |
 
@@ -127,7 +127,7 @@ Then:
 
 `add` copies the file (`.txt` or `.md`) into `corpus/` as the next free S-number, records its fingerprint and provenance, and runs it. Provenance fields: `--genre`, `--topic`, `--generated-by`, `--model`, `--prompt`, `--created`, `--source`, `--notes`; any left out are recorded as "not kept". `--name` picks the sample name (up to 40 letters, digits, `-` or `_`, starting with a letter or digit, no `__`, which separates sample and run in file names), and `--no-run` adds without running. A file already in the corpus (same fingerprint) is refused.
 
-Pick the rounds with `--max-rounds N` (3 to 20; 10 if you don't).
+Pick the rounds with `--max-rounds N` (3 to 20; 10 if you don't) and the pass line with `--threshold` (10% to 50%; 50% if you don't). A lower line is harder to reach, so a run may need more rounds and characters. Each run is judged by the line it started with, which its log's `config` record keeps: its re-checks, the summary's `line` column, the round table and the plot all use that line, whatever `--threshold` says today.
 
 A stop (Ctrl+C, or Stop on the page) finishes the step in progress and stops before the next Sapling call; the run is checkpointed, and the same command, or Resume on the page, continues it. A resumed run keeps the settings it started with (rounds, top-k, threshold, re-scores, fact retries), so the pass rule never changes partway through a run. A second Ctrl+C stops at once, but never in the middle of writing a checkpoint, a results row or a log line: checkpoints are written aside and swapped in, so a stop can't leave half a file. The page sends one stop per run; if the run hasn't stopped 60 seconds later it asks again, at 75 seconds it sends SIGTERM, and at 85 seconds it ends the run. A run whose results row was written but whose checkpoint wasn't cleared isn't recorded a second time. Closing the Terminal window during a `./run.sh` run counts as a second Ctrl+C. Waits between retries (up to 5 minutes on a 429 or 503) end at once on a stop.
 
@@ -142,7 +142,7 @@ Open it any of these ways:
 
 Without the install, `./run.sh ui` starts the page itself: keep the Terminal window open while you use it. Closing it stops the page, and a run in progress stops at its next safe point (checkpointed; Resume continues it). If the server dies some other way, the run notices within a few seconds and stops the same way. The server picks 8800, or the next free port up to 8809; the Terminal window says which.
 
-- The box: paste a sample or drop a `.txt` / `.md` file, pick the rounds (3 to 20, default 10), press Run the bench. It is added to the corpus exactly like `./run.sh add`, then run. Optional provenance fields and the other run settings are under the box.
+- The box: paste a sample or drop a `.txt` / `.md` file, pick the rounds (3 to 20, default 10) and the pass line (10% to 50% in steps of 5, default 50%), press Run the bench. It is added to the corpus exactly like `./run.sh add`, then run. Optional provenance fields and the other run settings are under the box.
 - Live run: each round's score as Sapling returns it, the fact-lock counts, characters used, time, and a Stop button.
 - Controls: one button per command (run everything new, re-check, summary, estimate, Sapling status). Each runs `bench.py`, so the page and the terminal always agree.
 - Samples: one card per sample with its start and final score, rounds, cost, damage, whether the pass held, and Run / Run it again / Round table / Open final text. Open final text, also in the run panel when a run finishes, opens the latest run's final text from `results/outputs/` in TextEdit (on Linux, the default editor). The server makes the file read-only first, because re-checks score that file.

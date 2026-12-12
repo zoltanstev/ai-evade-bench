@@ -21,8 +21,8 @@ Turn the user's short command into one `./run.sh` call in this folder (the AI Ev
 | `/bench ui` | `./run.sh ui` with `run_in_background` (opens Waterline, the local page, in the browser. When `mac/install.sh` has been run, macOS starts the page on demand and this returns at once with `... already running at ...`; otherwise it keeps serving the page). Reply with the link from its first line, `Waterline is running at ...` or `... already running at ...` (usually http://127.0.0.1:8800, or the next port up if 8800 is taken), and mention the Waterline app in Applications when it's installed. |
 
 - Provenance fields for `add`: `genre`, `topic`, `generated_by`, `model`, `prompt`, `created`, `source`, `notes` (each becomes `--field "value"`, with `_` written as `-`). Fields the user leaves out are recorded by the tool as "not kept"; pass only what the user gave.
-- Run options pass straight through: `rounds=12` → `--max-rounds 12`, `topk=5` → `--top-k 5`, `retries=3` → `--fact-retries 3`, `threshold=0.3` → `--threshold 0.3`.
-- Rounds: the user picks 3 to 20; with no `rounds=` the tool uses 10. A number outside 3-20: say so and ask for one inside it (the tool refuses it too).
+- Run options pass straight through: `rounds=12` → `--max-rounds 12`, `topk=5` → `--top-k 5`, `retries=3` → `--fact-retries 3`, `pass=30` → `--threshold 30%` (also `threshold=0.3` → `--threshold 0.3`).
+- Rounds and pass line: the user picks 3 to 20 rounds and a pass line of 10% to 50%; left out, the tool uses 10 rounds and 50%. A value outside its range: say so and ask for one inside it (the tool refuses it too).
 - A file that isn't `.txt` or `.md`: tell the user to save it as `.txt` and send the command again.
 - Use a 600000 ms timeout: a sample can run up to 20 rounds.
 - `STOPPED CLEANLY` in the output: pass on its reason; the same command continues from the checkpoint.

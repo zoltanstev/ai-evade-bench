@@ -9,7 +9,8 @@ Procedure per sample (see docs/METHOD.md):
   round 1   whole-document rewrite, re-score
   round 2+  rewrite the top-k highest-probability sentences, re-score
             (whole-document rewrite again if sentence scores are unavailable)
-  stop      when ai_prob < threshold, or after --max-rounds
+  stop      when ai_prob < --threshold (the pass line, 50% by default, 10% to 50%),
+            or after --max-rounds
   stability re-score the final text --stability-repeats times (only if it passed)
 
 Rewrites go through the fact lock (rewriter section): any rewritten sentence that changes a
@@ -1218,15 +1219,40 @@ def mode_estimate(samples, args):
               f"for the worst case.")
 
 
-def mode_summary(th):
+def log_threshold(log_path):
+    """The pass line a run used, from its log's config record (the first line). Runs logged
+    before that record existed used the default."""
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            first = json.loads(f.readline() or "{}")
+        th = first.get("threshold") if first.get("round") == "config" else None
+        if isinstance(th, (int, float)) and not isinstance(th, bool) and 0 < th < 1:
+            return float(th)
+    except (OSError, ValueError, AttributeError):
+        pass
+    return DEFAULT_THRESHOLD
+
+
+def row_threshold(row):
+    """The pass line of a results row's run (outputs/NAME__RUN.txt has its log at logs/NAME__RUN.jsonl).
+    Re-checks and the summary judge each run by its own line, never by today's setting."""
+    return log_threshold(LOG_DIR / (Path(row.get("output_file") or "").stem + ".jsonl"))
+
+
+def pct(th):
+    return f"{th * 100:g}%"
+
+
+def mode_summary():
     rows = read_rows(CSV_PATH)
     stab = read_rows(STAB_PATH)
     if not rows:
         print("results.csv is empty.")
         return
-    print(f"{'sample':<10}{'passed':>7}{'rounds':>7}{'start':>8}{'final':>8}{'#chg':>6}{'names':>6}"
+    print(f"{'sample':<10}{'passed':>7}{'rounds':>7}{'start':>8}{'final':>8}{'line':>6}{'#chg':>6}{'names':>6}"
           f"{'chars':>9}{'secs':>8}  pass held")
     for r in rows:
+        th = row_threshold(r)
         checks = sorted((float(x["hours_since_pass"]), float(x["ai_prob"]))
                         for x in stab if x["output_file"] == r["output_file"])
         if r["detector_pass"] != "yes":
@@ -1243,7 +1269,7 @@ def mode_summary(th):
             else:
                 held = f"flipped back to AI between {last_ok:g}h and {flip:g}h"
         print(f"{r['sample']:<10}{r['passed']:>7}{r['rounds_used']:>7}{r['prob_start']:>8}"
-              f"{r['prob_final']:>8}{r['numbers_changed']:>6}{r['names_lost']:>6}{r['chars_used']:>9}"
+              f"{r['prob_final']:>8}{pct(th):>6}{r['numbers_changed']:>6}{r['names_lost']:>6}{r['chars_used']:>9}"
               f"{r['seconds_active']:>8}  {held}")
 
 
@@ -1257,9 +1283,10 @@ def _fmt(v, spec=""):
     return format(v, spec) if spec else str(v)
 
 
-def render_run(log_path, th):
-    """Per-round table + plot for one run log. Works on logs written before the timing and
-    no-op fields existed (those cells show '–')."""
+def render_run(log_path):
+    """Per-round table + plot for one run log, at the pass line that run used. Works on logs
+    written before the timing and no-op fields existed (those cells show '–')."""
+    th = log_threshold(log_path)
     steps = [json.loads(l) for l in log_path.read_text().splitlines() if l.strip()]
     config = next((s for s in steps if s.get("round") == "config"), {})
     final = next((s for s in steps if s.get("round") == "final"), {})
@@ -1354,7 +1381,7 @@ def render_run(log_path, th):
     fig, (a1, a2) = plt.subplots(2, 1, figsize=(8, 6.5), sharex=True)
     a1.plot(xs, [r["ai_prob"] for _, r in pts], marker="o", color="#2f5d8a")
     a1.axhline(th, color="#b0413e", linestyle="--", linewidth=1)
-    a1.text(xs[-1], th + 0.015, f"human below {th}", color="#b0413e", ha="right", fontsize=8)
+    a1.text(xs[-1], th + 0.015, f"human below {pct(th)}", color="#b0413e", ha="right", fontsize=8)
     a1.set_ylim(0, 1.02)
     a1.set_ylabel("Sapling ai_prob")
     a1.set_title(f"{log_path.stem}: score by round")
@@ -1382,7 +1409,7 @@ def _has_scores(path):
         return False
 
 
-def mode_table(target, th):
+def mode_table(target):
     logs = sorted(LOG_DIR.glob("*.jsonl"))
     if target and target != "all":
         logs = [l for l in logs if target in l.stem]
@@ -1395,7 +1422,7 @@ def mode_table(target, th):
         logs = [l for l in logs if _has_scores(l)]   # "all": runs stopped before scoring have no table
     for lp in logs:
         try:
-            md, png, text = render_run(lp, th)
+            md, png, text = render_run(lp)
         except ValueError as e:
             print(f"{lp.stem}: {e}")
             continue
@@ -1429,7 +1456,7 @@ def mode_recheck(args, key, budget, due_only=False):
         text = (RESULTS / r["output_file"]).read_text(encoding="utf-8")
         res = score(text, key, budget)
         hours = (datetime.now(timezone.utc) - datetime.fromisoformat(r["timestamp"])).total_seconds() / 3600
-        verdict = "human" if res["ai_prob"] < args.threshold else "ai"
+        verdict = "human" if res["ai_prob"] < row_threshold(r) else "ai"   # the run's own pass line
         _append_row(STAB_PATH, STAB_COLUMNS, {
             "sample": r["sample"], "output_file": r["output_file"], "check_time": now_iso(),
             "hours_since_pass": round(hours, 2), "ai_prob": round(res["ai_prob"], 4),
@@ -1575,6 +1602,25 @@ def rounds_arg(v):
     return n
 
 
+DEFAULT_THRESHOLD, MIN_THRESHOLD, MAX_THRESHOLD = 0.5, 0.1, 0.5   # --threshold, the pass line
+
+
+def threshold_arg(v):
+    """The pass line as 0.3, 30 or 30%: a round passes when ai_prob is below it."""
+    s = str(v).strip()
+    try:
+        x = float(s[:-1] if s.endswith("%") else s)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"the pass line must be a number such as 30% or 0.3, not {v!r}")
+    if s.endswith("%") or x > 1:
+        x /= 100
+    x = round(x, 4)
+    if not MIN_THRESHOLD <= x <= MAX_THRESHOLD:   # (also refuses nan)
+        raise argparse.ArgumentTypeError(f"the pass line must be between {pct(MIN_THRESHOLD)} and "
+                                         f"{pct(MAX_THRESHOLD)} (got {v})")
+    return x
+
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "add":      # `./run.sh add FILE ...` = --add FILE
         sys.argv[1] = "--add"
@@ -1590,7 +1636,10 @@ def main():
     ap.add_argument("--only", nargs="+", metavar="SAMPLE", help="sample name(s), e.g. S1")
     ap.add_argument("--stability-repeats", type=int, default=2, help="re-scores right after a pass")
     ap.add_argument("--top-k", type=int, default=3, help="sentences rewritten per sentence round")
-    ap.add_argument("--threshold", type=float, default=0.5, help="ai_prob below this = human")
+    ap.add_argument("--threshold", type=threshold_arg, default=DEFAULT_THRESHOLD, metavar="LINE",
+                    help=(f"the pass line: a round passes when its AI score is below it (default "
+                          f"{pct(DEFAULT_THRESHOLD)}, {pct(MIN_THRESHOLD)}-{pct(MAX_THRESHOLD)}; give 30% or 0.3). "
+                          f"Re-checks and the summary judge each run by the line it ran with").replace("%", "%%"))
     ap.add_argument("--seed", type=int, default=0, help="T5 sampling seed (reproducibility)")
     ap.add_argument("--device", default="auto", choices=["auto", "mps", "cuda", "cpu"],
                     help="where T5 runs (auto = CUDA, else Apple GPU/MPS, else CPU)")
@@ -1618,9 +1667,9 @@ def main():
     signal.signal(signal.SIGINT, signal.default_int_handler)   # quick actions: Ctrl+C as usual
 
     if args.summary:
-        return mode_summary(args.threshold)
+        return mode_summary()
     if args.table:
-        return mode_table(args.table, args.threshold)
+        return mode_table(args.table)
     if args.note:
         take_run_lock()
         return set_note(*args.note)
@@ -1718,7 +1767,7 @@ def main():
             if log_path is None:
                 continue
             try:
-                _, png, text = render_run(log_path, eff["threshold"])
+                _, png, text = render_run(log_path)
                 print("\n" + text + f"\n  plot: {png.relative_to(ROOT)}")
             except Exception as e:   # the table is a view; never lose a finished run over it
                 print(f"  (table/plot not rendered: {e})")
@@ -1738,7 +1787,7 @@ def main():
         sys.exit(130)
     print(f"\nDone. Spent this run: {budget.spent:,} chars.\n")
     event("done", spent=budget.spent)
-    mode_summary(args.threshold)
+    mode_summary()
 
 
 if __name__ == "__main__":

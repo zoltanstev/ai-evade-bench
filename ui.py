@@ -149,7 +149,7 @@ OPTIONS = {   # page setting -> (flag, type, lowest, highest)
     "rounds": ("--max-rounds", int, bench.MIN_ROUNDS, bench.MAX_ROUNDS),
     "topk": ("--top-k", int, 1, 20),
     "retries": ("--fact-retries", int, 0, 10),
-    "threshold": ("--threshold", float, 0.05, 0.95),
+    "threshold": ("--threshold", float, bench.MIN_THRESHOLD, bench.MAX_THRESHOLD),   # the pass line, 0.1-0.5
 }
 
 
@@ -573,6 +573,8 @@ def _options(body):
         except (TypeError, ValueError):
             raise Refused(f"Run setting {k} must be a number.")
         if not lo <= v <= hi:
+            if k == "threshold":
+                raise Refused(f"The pass line must be between {bench.pct(lo)} and {bench.pct(hi)}.")
             raise Refused(f"Run setting {k} must be between {lo} and {hi}.")
         flags += [flag, str(v)]
     return flags

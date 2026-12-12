@@ -6,8 +6,9 @@
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const TOKEN = ($('meta[name="waterline-token"]') || {}).content || '';
   const MIN_R = 3, MAX_R = 20, DEFAULT_R = 10, MAX_BYTES = 4 * 1024 * 1024;
+  const MIN_P = 10, MAX_P = 50, DEFAULT_P = 50, STEP_P = 5;   // the pass line, in % (bench.py: 10% to 50%)
   const S = {
-    busy: false, job: null, samples: [], quota: null, rounds: DEFAULT_R, seq: 0,
+    busy: false, job: null, samples: [], quota: null, rounds: DEFAULT_R, pass: DEFAULT_P, seq: 0,
     live: null, file: null, offline: false, histories: {},
   };
   const mesh = () => window.WaterlineMesh || { setEnergy() {}, pulse() {} };
@@ -27,6 +28,7 @@
   const num = (v) => (v === '' || v == null || Number.isNaN(Number(v)) ? null : Number(v));
   const fmtN = (n) => (n == null ? '--' : Math.round(n).toLocaleString('en-US'));
   const pct = (p) => (p == null ? '--' : (p * 100).toFixed(1));
+  const linePct = (th) => String(+(th * 100).toFixed(1));   // a pass line: 0.35 -> "35"
   const fmtBig = (n) => {
     if (n == null) return '--';
     const a = Math.abs(n);
@@ -113,26 +115,42 @@
     setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 350); }, 6500);
   }
 
-  // ---------------------------------------------------------------- rounds picker
-  const range = $('#rounds-range');
-  function setRounds(n) {
-    n = Math.max(MIN_R, Math.min(MAX_R, Math.round(Number(n)) || DEFAULT_R));
+  // ---------------------------------------------------------------- the pickers: rounds and the pass line
+  // id: the group (#id-n shows the value, #id-range is the slider, .step buttons move by data-step)
+  function picker(id, min, max, step, def, show, onSet) {
+    const range = $(`#${id}-range`), out = $(`#${id}-n`), steps = $$(`#${id} .step`);
+    let value = def;
+    function set(n) {
+      n = Number(n);
+      if (!Number.isFinite(n)) n = def;
+      n = Math.max(min, Math.min(max, min + Math.round((n - min) / step) * step));
+      value = n;
+      out.value = show(n);
+      out.textContent = show(n);
+      range.value = String(n);
+      range.style.setProperty('--fill', ((n - min) / (max - min) * 100).toFixed(1) + '%');
+      steps.forEach((b) => { b.disabled = Number(b.dataset.step) < 0 ? n <= min : n >= max; });
+      onSet(n);
+    }
+    steps.forEach((b) => b.addEventListener('click', () => set(value + Number(b.dataset.step))));
+    range.addEventListener('input', () => set(range.value));
+    return set;
+  }
+  const setRounds = picker('rounds', MIN_R, MAX_R, 1, DEFAULT_R, String, (n) => {
     S.rounds = n;
-    $('#rounds-n').value = String(n);
-    $('#rounds-n').textContent = String(n);
-    range.value = String(n);
-    range.style.setProperty('--fill', ((n - MIN_R) / (MAX_R - MIN_R) * 100).toFixed(1) + '%');
-    $$('.step').forEach((b) => { b.disabled = Number(b.dataset.step) < 0 ? n <= MIN_R : n >= MAX_R; });
     $$('.rounds-echo').forEach((e) => { e.textContent = String(n); });
     renderQuota(S.quota);
-  }
-  $$('.step').forEach((b) => b.addEventListener('click', () => setRounds(S.rounds + Number(b.dataset.step))));
-  range.addEventListener('input', () => setRounds(range.value));
+  });
+  const setPass = picker('pass', MIN_P, MAX_P, STEP_P, DEFAULT_P, (n) => n + '%', (n) => {
+    S.pass = n;
+    $$('.pass-echo').forEach((e) => { e.textContent = n + '%'; });
+    if (!S.busy && S.live && !S.live.sample && !S.live.pts.length) drawChart($('#chart'), [], n / 100);   // the empty chart shows the line
+  });
 
   function runOptions() {
     const box = $('#box');
-    const o = { rounds: S.rounds };
-    for (const k of ['topk', 'retries', 'threshold']) {
+    const o = { rounds: S.rounds, threshold: S.pass / 100 };
+    for (const k of ['topk', 'retries']) {
       const v = box.elements[k].value.trim();
       if (v !== '') o[k] = v;
     }
@@ -250,7 +268,7 @@
       ta.value = '';
       clearFile();
       for (const k of ['model', 'genre', 'topic', 'generated_by', 'created', 'source', 'prompt', 'notes', 'name']) els[k].value = '';
-      const tail = r.note ? ' ' + r.note : r.job ? ` Running now, up to ${S.rounds} rounds.` : ' Not run yet: press Run it on its card when you want.';
+      const tail = r.note ? ' ' + r.note : r.job ? ` Running now, up to ${S.rounds} rounds, passing below ${S.pass}%.` : ' Not run yet: press Run it on its card when you want.';
       say(`${a.name} added: ${plural(a.words, 'word')}, ${fmtN(a.chars)} characters.${tail}`, 'ok');
       toast(`${a.name} added`, r.job ? 'The bench is working on it.' : (r.note || 'Ready when you are.'), 'pass');
       refreshSamples();
@@ -415,14 +433,14 @@
   // ---------------------------------------------------------------- live run panel
   const Live = {
     reset(title, cmd) {
-      S.live = { sample: null, current: null, pts: [], th: 0.5, max: S.rounds, round: null, chars: null, lock: [0, 0], damage: null, results: [], lastMsg: null, stopping: false, stopped: null, stoppedSample: null, events: 0, rechecks: 0, done: null, started: null };
+      S.live = { sample: null, current: null, pts: [], th: S.pass / 100, max: S.rounds, round: null, chars: null, lock: [0, 0], damage: null, results: [], lastMsg: null, stopping: false, stopped: null, stoppedSample: null, events: 0, rechecks: 0, done: null, started: null };
       $('#live-title').textContent = title;
       $('#live-cmd').textContent = cmd || '';
       $('#run-list').replaceChildren();
       this.offer(null);
       this.score(null);
       this.stats();
-      drawChart($('#chart'), [], 0.5);
+      drawChart($('#chart'), [], S.pass / 100);
     },
     badge(tone, text) { const b = $('#live-badge'); b.dataset.tone = tone; b.textContent = text; },
     status(text) { $('#status').textContent = text; },
@@ -494,7 +512,7 @@
           $('#live-title').textContent = ev.resuming ? `${ev.sample}, picking up where it stopped` : ev.sample;
           this.score(null); this.stats();
           drawChart($('#chart'), [], L.th);
-          this.status(ev.resuming ? `${ev.sample}: picking up from its last saved round.` : `${ev.sample}: ${plural(ev.words, 'word')}. Scoring the original on Sapling.`);
+          this.status(ev.resuming ? `${ev.sample}: picking up from its last saved round, with the pass line it started with (${linePct(L.th)}%).` : `${ev.sample}: ${plural(ev.words, 'word')}, passing below ${linePct(L.th)}%. Scoring the original on Sapling.`);
           markLiveCard();
           if (ev.resuming) {
             // the rounds scored before the stop are in the same run's log: put them on the chart first
@@ -965,7 +983,7 @@
     save.type = 'button';
     save.style.marginTop = '16px';
     save.addEventListener('click', () => runQuick('table', name, save));
-    const fine = el('p', 'fine', `Run ${h.run || ''}. Threshold ${Math.round(th * 100)}%. Save it as files runs /bench table ${name}, which writes the table and a plot into results/. The rewritten sentences stay in the run log; this page never shows them.`);
+    const fine = el('p', 'fine', `Run ${h.run || ''}. Pass line ${linePct(th)}%. Save it as files runs /bench table ${name}, which writes the table and a plot into results/. The rewritten sentences stay in the run log; this page never shows them.`);
     const wrap = el('div');
     wrap.style.overflowX = 'auto';
     wrap.append(table);
@@ -1005,6 +1023,7 @@
   // ---------------------------------------------------------------- start
   async function init() {
     setRounds(DEFAULT_R);
+    setPass(DEFAULT_P);
     updateCount();
     updateGo();
     let st;

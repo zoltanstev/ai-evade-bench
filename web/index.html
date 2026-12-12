@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="waterline-token" content="__WATERLINE_TOKEN__">
-<meta name="description" content="Waterline: the local page for the AI Evade Bench. Paste a sample, pick the rounds, and watch its Sapling score round by round.">
+<meta name="description" content="Waterline: the local page for the AI Evade Bench. Paste a sample, pick the rounds and the pass line, and watch its Sapling score round by round.">
 <meta name="theme-color" content="#0a1114">
 <title>Waterline · AI Evade Bench</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -79,12 +79,21 @@
         </div>
 
         <div class="box-row">
-          <div class="rounds" role="group" aria-labelledby="rounds-l">
-            <span class="rounds-l" id="rounds-l">Rounds</span>
-            <button type="button" class="step" data-step="-1" aria-label="One round fewer">&minus;</button>
-            <output class="rounds-n" id="rounds-n" aria-live="polite">10</output>
-            <button type="button" class="step" data-step="1" aria-label="One round more">+</button>
-            <input class="rounds-range" id="rounds-range" type="range" min="3" max="20" step="1" value="10" aria-label="Rounds, 3 to 20">
+          <div class="pickers">
+            <div class="picker" id="rounds" role="group" aria-labelledby="rounds-l">
+              <span class="picker-l" id="rounds-l">Rounds</span>
+              <button type="button" class="step" data-step="-1" aria-label="One round fewer">&minus;</button>
+              <output class="picker-n" id="rounds-n" aria-live="polite">10</output>
+              <button type="button" class="step" data-step="1" aria-label="One round more">+</button>
+              <input class="picker-range" id="rounds-range" type="range" min="3" max="20" step="1" value="10" aria-label="Rounds, 3 to 20">
+            </div>
+            <div class="picker" id="pass" role="group" aria-labelledby="pass-l">
+              <span class="picker-l" id="pass-l">Pass below</span>
+              <button type="button" class="step" data-step="-5" aria-label="Pass line 5% lower">&minus;</button>
+              <output class="picker-n" id="pass-n" aria-live="polite">50%</output>
+              <button type="button" class="step" data-step="5" aria-label="Pass line 5% higher">+</button>
+              <input class="picker-range" id="pass-range" type="range" min="10" max="50" step="5" value="50" aria-label="Pass line, an AI score of 10% to 50%">
+            </div>
           </div>
           <label class="file-btn">
             <input type="file" id="file" accept=".txt,.md,text/plain,text/markdown">
@@ -95,7 +104,7 @@
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h13M11 5l5 5-5 5"/></svg>
           </button>
         </div>
-        <p class="rounds-hint">3 to 20 rounds. A sample stops early as soon as it reads human.</p>
+        <p class="rounds-hint">3 to 20 rounds, and a pass line from 10% to 50%. A sample stops as soon as its AI score drops below the line.</p>
 
         <div class="more-row">
           <details class="more">
@@ -118,7 +127,6 @@
             <div class="fields">
               <label>Sentences per round <input name="topk" type="number" min="1" max="20" placeholder="3"></label>
               <label>Fact-lock retries <input name="retries" type="number" min="0" max="10" placeholder="2"></label>
-              <label>Human below <input name="threshold" type="number" min="0.05" max="0.95" step="0.05" placeholder="0.5"></label>
               <label class="check"><input type="checkbox" name="norun"> Add it without running</label>
             </div>
           </details>
@@ -202,7 +210,7 @@
       <div class="sec-head">
         <span class="idx" aria-hidden="true"></span>
         <h2 id="controls-h">Controls</h2>
-        <p class="sec-sub">Each button runs the same command as <code>/bench</code> in the chat. Runs use the rounds you picked: <b class="rounds-echo">10</b>.</p>
+        <p class="sec-sub">Each button runs the same command as <code>/bench</code> in the chat. Runs use what you picked above: <b class="rounds-echo">10</b> rounds, passing below <b class="pass-echo">50%</b>.</p>
       </div>
       <div class="cmds">
         <button type="button" class="cmd" data-job="plain">
