@@ -11,7 +11,7 @@
   const S = {
     busy: false, job: null, samples: [], quota: null, pass: DEFAULT_P, seq: 0,
     live: null, file: null, offline: false, histories: {}, claudeKey: false,
-    rewriter: 't5', catalog: null,   // catalog: local model servers and their models, from /api/rewriters
+    rewriter: 't5', catalog: null,   // catalog: local model servers with their models, and cloud services, from /api/rewriters
   };
   // the judges: free detectors on this Mac that score each round but never steer
   const JUDGES = [['gpttrace', 'GPTTrace'], ['conpara', 'ConPara']];
@@ -152,14 +152,19 @@
 
   // ---------------------------------------------------------------- the rewriter picker
   // One control, one menu: "On this computer" (T5 and the models in your local model apps),
-  // "Another computer" (servers added by hand in rewriters.json) and "Cloud" (Claude).
+  // "Another computer" (servers added by hand in rewriters.json) and "Cloud" (Claude, and one row
+  // for each other service, which opens that service's own list of models).
   const rwBtn = $('#rw-btn'), rwMenu = $('#rw-menu');
   const servers = () => (S.catalog && S.catalog.servers) || [];
+  const clouds = () => (S.catalog && S.catalog.cloud) || [];
+  const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/;
   function rewriterChoice() { return S.rewriter; }
   function rewriterInfo(id) {
     if (id === 't5') return { kind: 't5', name: 'T5 paraphraser', tag: 'on this computer' };
     if (REWRITERS[id]) return { kind: 'claude', name: REWRITERS[id], tag: 'cloud' };
     const cut = id.indexOf(':');
+    const cl = clouds().find((c) => c.name === id.slice(0, cut));
+    if (cl) return { kind: 'cloud', name: id.slice(cut + 1), server: cl, remote: true, tag: cl.label };
     const sv = servers().find((s) => s.name === id.slice(0, cut)) || { label: id.slice(0, cut), remote: false };
     return { kind: 'local', name: id.slice(cut + 1), server: sv, remote: !!sv.remote, tag: sv.remote ? 'another computer' : sv.label };
   }
@@ -169,6 +174,10 @@
     $('#rw-name').textContent = i.name;
     tag.textContent = i.tag;
     tag.dataset.tone = hint.dataset.tone = i.kind === 'claude' || i.remote ? 'cloud' : '';
+    if (i.kind === 'cloud') {
+      hint.textContent = `${i.name} runs in the cloud at ${i.server.label}: the sentences being rewritten are sent to ${i.server.label}, with your own ${i.server.label} key, and billed to it. The fact lock still checks every sentence.`;
+      return;
+    }
     if (i.kind === 't5') hint.textContent = 'T5 rewrites on this computer. Only the scoring leaves it, to Sapling.';
     else if (i.kind === 'claude') hint.textContent = `${i.name} runs in Anthropic's cloud: the sentences being rewritten are sent to Anthropic, with your own Anthropic key, and billed to it. The fact lock still checks every sentence.`;
     else if (i.remote) hint.textContent = `${i.name} runs in ${i.server.label} on another computer: the sentences being rewritten are sent there. The fact lock still checks every sentence.`;
@@ -215,8 +224,20 @@
     if (S.claudeKey) nodes.push(el('p', 'rw-note', 'Prices are per million tokens. The sentences being rewritten are sent to Anthropic.'));
     else {
       const p = el('p', 'rw-note', 'Claude needs an Anthropic key: run ');
-      p.append(el('code', '', './setup.sh --anthropic-key'), ' in Terminal.');
+      p.append(el('code', '', './setup.sh --key anthropic'), ' in Terminal.');
       nodes.push(p);
+    }
+    for (const c of clouds()) {   // one row a service: its models are in its own sheet, however many there are
+      const mine = S.rewriter.startsWith(`${c.name}:`);
+      const b = el('button', 'rw-cloud');
+      b.type = 'button';
+      b.setAttribute('role', 'menuitem');
+      b.setAttribute('aria-haspopup', 'dialog');
+      if (mine) b.setAttribute('aria-current', 'true');
+      b.dataset.act = 'cloud';
+      b.dataset.name = c.name;
+      b.append(el('b', '', `${c.label}…`), el('span', '', mine ? S.rewriter.slice(c.name.length + 1) : c.key ? 'choose a model' : 'needs a key'));
+      nodes.push(b);
     }
     const more = el('button', 'rw-more');
     more.type = 'button';
@@ -230,7 +251,7 @@
     const r = rwBtn.getBoundingClientRect(), w = rwMenu.offsetWidth, h = rwMenu.offsetHeight;
     const below = r.bottom + 6 + h <= innerHeight || r.top - 6 - h < 0;
     rwMenu.style.left = `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`;
-    rwMenu.style.top = `${Math.max(8, below ? Math.min(r.bottom + 6, innerHeight - h - 8) : r.top - 6 - h)}px`;
+    rwMenu.style.top = `${Math.max(8, Math.min(below ? r.bottom + 6 : r.top - 6 - h, innerHeight - h - 8))}px`;
   }
   function closeRwMenu(focusBack) {
     if (rwMenu.hidden) return;
@@ -252,20 +273,22 @@
     rwMenu.hidden = false;
     rwBtn.setAttribute('aria-expanded', 'true');
     placeRwMenu();
-    (rwMenu.querySelector('[aria-checked="true"]') || rwMenu.querySelector('button:not(:disabled)')).focus();
+    (rwMenu.querySelector('[aria-checked="true"], [aria-current="true"]') || rwMenu.querySelector('button:not(:disabled)')).focus();
     await loadCatalog();   // a model app started since the page loaded shows up now
     if (rwMenu.hidden) return;
     const inMenu = rwMenu.contains(document.activeElement);
-    const at = inMenu && document.activeElement.dataset.id;
+    const at = inMenu && document.activeElement.dataset.id, atCloud = inMenu && document.activeElement.dataset.name;
     renderRwMenu();
     placeRwMenu();
-    if (inMenu) (rwMenu.querySelector(at ? `[data-id="${CSS.escape(at)}"]` : '.rw-more') || rwMenu.querySelector('button:not(:disabled)')).focus();
+    if (inMenu) (rwMenu.querySelector(at ? `[data-id="${CSS.escape(at)}"]` : atCloud ? `[data-name="${CSS.escape(atCloud)}"]` : '.rw-more') || rwMenu.querySelector('button:not(:disabled)')).focus();
   }
   rwBtn.addEventListener('click', showRwMenu);
   rwMenu.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b || b.disabled) return;
-    if (b.dataset.act === 'servers') { closeRwMenu(false); showServers(); } else pickRewriter(b.dataset.id);
+    if (b.dataset.act === 'servers') { closeRwMenu(false); showServers(); }
+    else if (b.dataset.act === 'cloud') { closeRwMenu(false); showCloud(b.dataset.name); }
+    else pickRewriter(b.dataset.id);
   });
   rwMenu.addEventListener('keydown', (e) => {
     const items = $$('button:not(:disabled)', rwMenu);
@@ -284,6 +307,100 @@
   });
   window.addEventListener('scroll', () => closeRwMenu(false), { passive: true });
   window.addEventListener('resize', () => closeRwMenu(false));
+
+  // the sheet behind a cloud service's row: its models to pick from, or how to add its key
+  let cloudAsk = 0;
+  async function showCloud(name, fresh) {
+    const c = clouds().find((x) => x.name === name);
+    if (!c) return;
+    const ask = ++cloudAsk;
+    const intro = el('p', 'fine', `A model at ${c.label} rewrites in the cloud: the sentences being rewritten are sent to ${c.label} (${c.host}) with your own ${c.label} key, and billed to that key at ${c.label}'s prices. Nothing else is sent. The fact lock still checks every sentence.`);
+    if (!c.key) {
+      const how = el('p', 'cl-how', `${c.label} needs its own API key first. Make one at ${c.keys_at}, then run `);
+      how.append(el('code', '', c.key_cmd), ' in Terminal and paste the key at the hidden prompt. It is saved only in .env in the bench folder, never on this page. A chat subscription such as ChatGPT or Gemini does not include an API key.');
+      const again = el('button', 'btn btn-soft', 'I have added the key');
+      again.type = 'button';
+      again.addEventListener('click', async () => {
+        again.disabled = true;
+        await loadCatalog();
+        showCloud(name, true);
+      });
+      openSheet(`${c.label} models`, '', [intro, how, again]);
+      return;
+    }
+    const find = el('input', 'cl-find');
+    find.type = 'search'; find.placeholder = 'Find a model'; find.autocomplete = 'off'; find.spellcheck = false;
+    find.setAttribute('aria-label', `Find a ${c.label} model`);
+    const note = el('p', 'cl-msg', `Asking ${c.label} for its models…`);
+    note.setAttribute('role', 'status');
+    const list = el('div', 'cl-list');
+    list.setAttribute('role', 'group');
+    list.setAttribute('aria-label', `${c.label} models`);
+    list.hidden = true;
+    const form = el('form', 'srv-form cl-form');
+    form.noValidate = true;
+    const fields = el('div', 'fields');
+    const typed = el('input');
+    typed.name = 'model'; typed.maxLength = 200; typed.placeholder = 'the name the service gives it'; typed.autocomplete = 'off'; typed.spellcheck = false;
+    const lt = el('label', '', 'Or type a model name ');
+    lt.append(typed);
+    const use = el('button', 'btn btn-soft', 'Use this model');
+    use.type = 'submit';
+    fields.append(lt, use);
+    const warn = el('p', 'srv-msg', '');
+    warn.setAttribute('role', 'status');
+    form.append(fields, warn);
+    const choose = (model) => {
+      S.rewriter = `${name}:${model}`;
+      updateRewriter();
+      closeSheet();
+      rwBtn.focus();
+    };
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const m = typed.value.trim();
+      if (!MODEL_ID.test(m)) { warn.textContent = 'Type the model name exactly as the service writes it, such as the names in its own model list.'; return; }
+      choose(m);
+    });
+    let models = [], order = '';
+    const SHOWN = 60;
+    const draw = () => {
+      const q = find.value.trim().toLowerCase();
+      const hits = models.filter((m) => m.toLowerCase().includes(q));
+      const current = S.rewriter.startsWith(`${name}:`) ? S.rewriter.slice(name.length + 1) : '';
+      list.replaceChildren(...hits.slice(0, SHOWN).map((m) => {
+        const b = el('button', 'cl-item', m);
+        b.type = 'button';
+        b.setAttribute('aria-pressed', String(m === current));
+        b.addEventListener('click', () => choose(m));
+        return b;
+      }));
+      list.hidden = !hits.length;
+      note.textContent = !models.length ? `${c.label} listed no models to rewrite with. You can still type a model name below.`
+        : !hits.length ? 'No model with that in its name.'
+        : hits.length > SHOWN ? `${plural(hits.length, 'model')}${order}. Showing the first ${SHOWN}: type to narrow them down.`
+        : `${plural(hits.length, 'model')}${q ? '' : order}.`;
+    };
+    find.addEventListener('input', draw);
+    openSheet(`${c.label} models`, '', [intro, find, note, list, form]);
+    find.focus();
+    let r;
+    try {
+      r = await api('/api/models', { server: name, fresh: !!fresh });
+    } catch (e) {
+      if (ask === cloudAsk && note.isConnected) note.textContent = e.message;
+      return;
+    }
+    if (ask !== cloudAsk || !note.isConnected) return;   // closed, or another sheet since
+    if (r.state === 'ok') { models = r.models || []; order = r.dated ? ', newest first' : ''; draw(); return; }
+    if (r.state === 'nokey') { await loadCatalog(); showCloud(name); return; }
+    note.dataset.tone = 'warn';
+    if (r.state === 'badkey') {
+      note.textContent = `${c.label} refused the key. Replace it: run `;
+      note.append(el('code', '', c.key_cmd), ' in Terminal.');
+    } else if (r.state === 'off') note.textContent = `Couldn't reach ${c.label}. Check the connection and open this again, or type a model name below.`;
+    else note.textContent = `${c.label} didn't send a model list. You can still type a model name below.`;
+  }
 
   // the sheet behind "Local model servers…": what the bench looks for, and one more at another address
   function showServers(msg) {
@@ -331,7 +448,7 @@
       const c = await api('/api/servers', body);
       S.catalog = c;
       S.claudeKey = !!c.claude_key;
-      if (S.rewriter.includes(':') && !servers().some((s) => s.name === S.rewriter.slice(0, S.rewriter.indexOf(':')))) S.rewriter = 't5';
+      if (S.rewriter.includes(':') && ![...servers(), ...clouds()].some((s) => s.name === S.rewriter.slice(0, S.rewriter.indexOf(':')))) S.rewriter = 't5';
       updateRewriter();
       showServers(body.action === 'add' ? '' : '');
     } catch (e) {

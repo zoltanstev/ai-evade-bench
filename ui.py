@@ -22,7 +22,10 @@ The Sapling key stays in .env and is only ever sent to Sapling.
 
 The rewriter list (/api/rewriters) asks each local model server (Ollama, LM Studio, and any in
 rewriters.json) which models it has. That request carries no sample text. A server added from
-the page must be on this computer.
+the page must be on this computer. A cloud service (OpenAI, Google Gemini, OpenRouter) is asked
+for its model list only when the person opens it in the picker (/api/models, token required):
+that request carries the bench's key for that service, to that service's own address, and no
+sample text. Keys are never sent to the page; they're typed in Terminal (./setup.sh --key NAME).
 """
 import argparse
 import base64
@@ -601,9 +604,22 @@ def _rewriter_name(v):
 
 
 def rewriters():
-    """What the picker offers: the built-in rewriters and each local model server with the models
-    it lists. Asking a server for its list sends no text."""
+    """What the picker offers: the built-in rewriters, each local model server with the models
+    it lists, and each cloud service with whether its key is set. Asking a server for its list
+    sends no text."""
     return {**bench.rewriter_catalog(timeout=0.8), "claude_key": claude_key_present()}
+
+
+def cloud_models(body):
+    """The models one cloud service lists, when the person opens it in the picker. The service
+    is asked with the bench's key for it; no text is sent."""
+    name = body.get("server")
+    sv = bench.local_servers().get(name) if isinstance(name, str) else None
+    if not sv or not sv["cloud"]:
+        raise Refused("Unknown service.")
+    state, shown, _ = bench.server_models(sv, timeout=12.0, fresh=body.get("fresh") is True)
+    return {"server": name, "label": sv["label"], "state": state, "models": shown,
+            "dated": bool(bench._LIST_DATED.get(name))}
 
 
 def change_servers(body):
@@ -649,7 +665,10 @@ def _options(body):
         except ValueError:
             raise Refused("Unknown rewriter.")
         if spec["kind"] == "claude" and not claude_key_present():
-            raise Refused("The Claude rewriter needs an Anthropic key. Run ./setup.sh --anthropic-key in Terminal.")
+            raise Refused("The Claude rewriter needs an Anthropic key. Run ./setup.sh --key anthropic in Terminal.")
+        sv = spec.get("server")
+        if sv and sv["cloud"] and not bench.server_key(sv):
+            raise Refused(f"{sv['label']} needs a key. Run ./setup.sh --key {sv['name']} in Terminal.")
         flags += ["--rewriter", rw]
     if opts.get("judges") is False:
         flags += ["--no-judges"]
@@ -941,6 +960,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "sent": stop_job()})
             if url.path == "/api/servers":
                 return self._json({"ok": True, **change_servers(body)})
+            if url.path == "/api/models":
+                return self._json({"ok": True, **cloud_models(body)})
             if url.path == "/api/final":
                 return self._json({"ok": True, **final_text(_known_sample(body.get("sample")))})
             if url.path == "/api/open":

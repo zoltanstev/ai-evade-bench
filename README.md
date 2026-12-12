@@ -11,9 +11,9 @@ You give it a piece of AI-written text. It rewrites the text in rounds, has Sapl
 - **whether it holds**: the passing text is scored again right away and on later days
 - **what other detectors say**: two free detectors that run on your computer score every round too, without steering the rewrite
 
-The rewriter is your choice: a paraphrasing model that runs on your computer (the default), a model of your own in a local model app such as Ollama or LM Studio, or a Claude model in Anthropic's cloud.
+The rewriter is your choice: a paraphrasing model that runs on your computer (the default), a model of your own in a local model app such as Ollama or LM Studio, or a model in the cloud: Claude at Anthropic, or a model at OpenAI, Google Gemini or OpenRouter.
 
-It comes with **Waterline**, a local web page and Mac app: paste a sample, press Run, and watch the score fall round by round. It runs on your own computer, from the terminal, the page or the app. With the default rewriter only the scoring goes out, to Sapling; with a Claude rewriter, the sentences being rewritten go to Anthropic as well. No AI assistant is needed, though you can use one (see [Setup](#setup)).
+It comes with **Waterline**, a local web page and Mac app: paste a sample, press Run, and watch the score fall round by round. It runs on your own computer, from the terminal, the page or the app. With the default rewriter only the scoring goes out, to Sapling; with a cloud rewriter, the sentences being rewritten go to that service as well. No AI assistant is needed, though you can use one (see [Setup](#setup)).
 
 ## Example
 
@@ -47,6 +47,9 @@ Every rewritten sentence goes through a **fact lock**. It's refused if it change
 | `opus` | Claude Opus 5.5 | Anthropic's cloud | $4 per million tokens in, $20 out |
 | `sonnet` | Claude Sonnet 5.5 | Anthropic's cloud | $2 in, $10 out |
 | `haiku` | Claude Haiku 5.5 | Anthropic's cloud | $0.10 in, $0.50 out |
+| `openai:MODEL` | a model at [OpenAI](https://platform.openai.com), the company behind ChatGPT | OpenAI's cloud | OpenAI's prices |
+| `gemini:MODEL` | a Gemini model at [Google](https://aistudio.google.com) | Google's cloud | Google's prices |
+| `openrouter:MODEL` | any model [OpenRouter](https://openrouter.ai) offers, from many companies | the cloud of whoever hosts it | OpenRouter's prices |
 
 A Claude model is far larger than the T5 paraphraser. Whether it gets a text past the detectors in fewer rounds, and with less damage, is what a run measures. It needs an Anthropic API key (see [Setup](#setup)), and the sentences being rewritten are sent to Anthropic. The prices are Anthropic's list prices in December 2026; the bench counts the tokens of every request and prints what the run cost.
 
@@ -60,6 +63,20 @@ If you run models in a local model app, any of them can be the rewriter. Nothing
 Another app works too if it answers the OpenAI chat format, as llama.cpp's server does: add its address under **Local model servers…** in the Rewriter menu. From the page, the address has to be on this computer.
 
 How large a model you can run depends on your computer's memory, and a larger model generally paraphrases better. A small model gets more sentences refused by the fact lock and sometimes answers in the wrong shape; the bench then asks again one sentence at a time. This was checked against Ollama. LM Studio documents the same request format, but the bench hasn't been run with it yet.
+
+### Other cloud models: OpenAI, Gemini, OpenRouter
+
+A model at OpenAI, at Google (Gemini) or at any company OpenRouter carries can be the rewriter. The bench calls the service itself, with a key of its own for that service, and puts every reply through the fact lock.
+
+1. **Get an API key** from the service: [platform.openai.com/api-keys](https://platform.openai.com/api-keys), [aistudio.google.com/apikey](https://aistudio.google.com/apikey) or [openrouter.ai/keys](https://openrouter.ai/keys). An API key is billed for what you use and is separate from a chat subscription: a ChatGPT or Gemini plan doesn't include one.
+2. **Give the key to the bench:** run `./setup.sh --key openai` (or `gemini`, `openrouter`) in Terminal and paste the key at the hidden prompt. It's saved in `.env` and checked with a free call that lists the service's models.
+3. **Pick a model.** On the page, open the **Rewriter** menu and choose **OpenAI…**, **Google Gemini…** or **OpenRouter…** under Cloud: it lists the models that service has now, with a box to search them. On the command line, `./run.sh --models openai` prints the same list, and a model is `--rewriter openai:MODEL`.
+
+The list comes from the service each time, so new models appear without an update to the bench; models that make images, audio or embeddings are left out, and you can type any model name the list doesn't show. Models differ in the settings they accept. When one refuses a setting, the bench leaves that setting out for the rest of the run and says so in the run's output: OpenAI's newest models, for one, take no temperature.
+
+The bench counts the tokens of every request but not the cost: each service bills your key at its own prices. OpenRouter passes the sentences on to the company that hosts the model you picked. Check a service's terms before sending private text; a free tier in particular may keep what you send or use it to improve the service.
+
+Another service works too if it takes the OpenAI chat format with a key: add it by hand to `rewriters.json` (see [docs/METHOD.md](docs/METHOD.md)). These three were checked against stand-in servers that answer the way each service documents, including a bad key, a rate limit and a refused setting. They haven't been run against the live services yet.
 
 ### The judges
 
@@ -82,10 +99,11 @@ The full method, every setting and every recorded field are in [docs/METHOD.md](
 - About 4 GB of disk: about 1 GB for the Python libraries, 850 MB for the paraphrasing model and 1.9 GB for the two judges. The models download once.
 - 8 GB of memory is enough.
 - For a Claude rewriter only: an Anthropic API key (optional; see [The Claude rewriter](#the-claude-rewriter-optional)).
+- For an OpenAI, Gemini or OpenRouter rewriter only: an API key from that service (optional; see [Other cloud models](#other-cloud-models-openai-gemini-openrouter)).
 - For a model of your own only: Ollama, LM Studio or a similar app, with a model in it (optional; see [Your own local model](#your-own-local-model)).
 - For the Mac app only: Apple's command line tools (`xcode-select --install`).
 
-**No AI assistant or AI account is needed.** With the default rewriter, the only outside service is Sapling, the detector being tested. The paraphrasing model and the judges are free and open: setup downloads them from Hugging Face (and one small helper file from GitHub), with no sign-up, and they run on your own computer. The paraphraser uses the Apple GPU or an NVIDIA GPU when there is one and the CPU otherwise; the judges use the CPU. A Claude rewriter is the one optional exception: it runs in Anthropic's cloud and needs an Anthropic account.
+**No AI assistant or AI account is needed.** With the default rewriter, the only outside service is Sapling, the detector being tested. The paraphrasing model and the judges are free and open: setup downloads them from Hugging Face (and one small helper file from GitHub), with no sign-up, and they run on your own computer. The paraphraser uses the Apple GPU or an NVIDIA GPU when there is one and the CPU otherwise; the judges use the CPU. A cloud rewriter is the optional exception: it runs at Anthropic, OpenAI, Google or a company OpenRouter carries, and needs an account there.
 
 ## Setup
 
@@ -114,7 +132,7 @@ Either way, first:
 Any coding assistant that can run terminal commands works, such as Claude Code, Codex, Cursor or Gemini CLI.
 
 3. **Ask it to set up the bench**, for example: *"Clone https://github.com/zoltanstev/ai-evade-bench and run ./setup.sh --no-prompts in it."* It installs everything except your key.
-4. **Enter your key yourself:** open Terminal in the bench folder and run `./setup.sh`. It finishes quickly, since the rest is done, and asks for the key at a hidden prompt. On a Mac it also offers to install the Waterline app. Don't paste the key into the chat, where it stays in the conversation history. The same goes for an Anthropic key: `./setup.sh --anthropic-key`, typed by you.
+4. **Enter your key yourself:** open Terminal in the bench folder and run `./setup.sh`. It finishes quickly, since the rest is done, and asks for the key at a hidden prompt. On a Mac it also offers to install the Waterline app. Don't paste the key into the chat, where it stays in the conversation history. The same goes for a cloud rewriter's key: `./setup.sh --key anthropic` (or `openai`, `gemini`, `openrouter`), typed by you.
 5. **Open the assistant in the bench folder** (start a new chat there), so it picks up the folder's rules, and ask it to run samples, for example: *"Add ~/Downloads/essay.txt to the bench and run it"* or *"Show the bench summary."* In Claude Code, the `/bench` command does the same: `/bench add FILE`, `/bench status`, `/bench ui` and so on.
 
 The assistant works through the bench's commands, which print only scores and counts, and the folder tells it to keep out of your text (see [Privacy](#privacy)).
@@ -124,7 +142,7 @@ The assistant works through the bench's commands, which print only scores and co
 The bench calls Anthropic's API itself, with a key of its own. It doesn't go through an AI assistant, a chat or a Claude subscription.
 
 1. **Get an Anthropic API key:** sign in at [console.anthropic.com](https://console.anthropic.com), add credits, and create an API key. This is billed by Anthropic for what you use, separately from any Claude subscription.
-2. **Give the key to the bench:** run `./setup.sh --anthropic-key` in Terminal and paste the key at the hidden prompt. It's saved in `.env` and checked with a free call that lists the Claude models the key can use.
+2. **Give the key to the bench:** run `./setup.sh --key anthropic` in Terminal and paste the key at the hidden prompt. It's saved in `.env` and checked with a free call that lists the Claude models the key can use.
 3. **Pick it:** choose a Claude rewriter on the page, or add `--rewriter opus` (or `sonnet`, `haiku`) to a run.
 
 The key is saved under its own name, `BENCH_ANTHROPIC_API_KEY`. Claude Code and other tools look for `ANTHROPIC_API_KEY`, so none of them picks up the bench's key or bills it, and the bench ignores theirs. `./run.sh --check-claude` runs the key check again.
@@ -161,8 +179,10 @@ On a Mac, run `mac/install.sh` once to get the **Waterline app** in Applications
 | `./run.sh --recheck` | Score every passed text again now |
 | `./run.sh --check-claude` | Check the Anthropic key and which Claude rewriters it can use (free, no text sent) |
 | `./run.sh --rewriters` | List the rewriters you can pick now, with the models in your local model apps (free, no text sent) |
+| `./run.sh --models openai` | List the models a cloud service or a local server has (free, no text sent) |
+| `./run.sh --check-key openai` | Check a cloud rewriter's key: `anthropic`, `openai`, `gemini` or `openrouter` (free, no text sent) |
 
-Useful options include `--threshold 30%` (the pass line, 10% to 50%), `--rewriter` (`t5`, `opus`, `sonnet`, `haiku` or a local `SERVER:MODEL`), `--no-judges`, `--top-k` and `--char-budget`. A run is always judged by the pass line it started with, in re-checks and the summary too. `./run.sh --help` lists them all. Ctrl+C stops at the next safe point; running the same command again resumes from where it stopped.
+Useful options include `--threshold 30%` (the pass line, 10% to 50%), `--rewriter` (`t5`, `opus`, `sonnet`, `haiku`, or a `SERVER:MODEL` such as `ollama:qwen3:4b` or `openai:MODEL`), `--no-judges`, `--top-k` and `--char-budget`. A run is always judged by the pass line it started with, in re-checks and the summary too. `./run.sh --help` lists them all. Ctrl+C stops at the next safe point; running the same command again resumes from where it stopped.
 
 ## How it uses the Sapling API
 
@@ -185,6 +205,17 @@ Only when you pick a Claude rewriter. The default rewriter never contacts Anthro
 - **Your key** stays in `.env` as `BENCH_ANTHROPIC_API_KEY`. It is sent only to Anthropic and never printed.
 - **Retention:** how long Anthropic keeps API requests is set by its own terms and your account's settings. Check them before sending private text.
 
+## How it uses OpenAI, Gemini and OpenRouter
+
+Only when you pick a model at one of them. No other rewriter contacts them.
+
+- **What is sent:** the same as to Anthropic: the sentences being rewritten and one fixed instruction to paraphrase each and keep every number, name and fact. Each request stands alone, with no earlier messages, no file and nothing else from your computer.
+- **Requests:** `POST /chat/completions` in the OpenAI chat format, which all three take, 8 sentences in each. The addresses are `api.openai.com/v1`, `generativelanguage.googleapis.com/v1beta/openai` and `openrouter.ai/api/v1`, and they're fixed in the code.
+- **The model list:** opening a service in the Rewriter menu, `--models` and the check before a run ask the service which models it has. That request carries the key and no text.
+- **Busy or limited:** a rate limit or a server error is retried up to three times, then the run stops cleanly and can be continued later.
+- **Your keys** stay in `.env` as `BENCH_OPENAI_API_KEY`, `BENCH_GEMINI_API_KEY` and `BENCH_OPENROUTER_API_KEY`: names other tools don't read, so nothing else on your computer uses or bills them. Each is sent only to its own service and never printed or shown on the page.
+- **Retention:** how long a service keeps what you send, and whether it uses it, is set by its own terms and your account's settings. Check them before sending private text.
+
 ## Results
 
 Everything is written to `results/`, which git ignores:
@@ -199,7 +230,7 @@ Everything is written to `results/`, which git ignores:
 
 ## Privacy
 
-Samples can be private, so the bench keeps their text off the screen. The terminal, the page and the chat command show only scores and counts. To read a final text, press **Open final text** on its card and pick **As a .txt file** (it opens in TextEdit, read-only so the recorded result can't change by accident) or **On this page** (it shows in a panel you can copy from; closing the panel clears it). That panel is the only place the page shows sample text, and only when you ask. The text stays in `corpus/` and `results/` on your computer. With the default rewriter, the only place it's sent is Sapling, for scoring. With a Claude rewriter, the sentences being rewritten are also sent to Anthropic. A model in a local model app rewrites on your computer, like the default. The judges run on your computer and send nothing. The page answers only on 127.0.0.1 and refuses requests from other websites. `.gitignore` keeps `corpus/`, `results/` and `.env` out of git.
+Samples can be private, so the bench keeps their text off the screen. The terminal, the page and the chat command show only scores and counts. To read a final text, press **Open final text** on its card and pick **As a .txt file** (it opens in TextEdit, read-only so the recorded result can't change by accident) or **On this page** (it shows in a panel you can copy from; closing the panel clears it). That panel is the only place the page shows sample text, and only when you ask. The text stays in `corpus/` and `results/` on your computer. With the default rewriter, the only place it's sent is Sapling, for scoring. With a cloud rewriter, the sentences being rewritten are also sent to that service: Anthropic, OpenAI, Google or OpenRouter. A model in a local model app rewrites on your computer, like the default. The judges run on your computer and send nothing. The page answers only on 127.0.0.1 and refuses requests from other websites. `.gitignore` keeps `corpus/`, `results/` and `.env` out of git.
 
 **AI assistants are kept out of the text too.** The folder tells AI coding assistants to leave `corpus/` (the samples), `results/` (everything the bench writes about them) and `.env` (your key) unread, and blocks the ones that a file can block:
 
@@ -219,7 +250,7 @@ To protect a sample saved somewhere else before you add it, such as your Downloa
 bench.py        the benchmark: scoring, the fact-locked rewriter, runs, results
 judges.py       the judges: two free detectors that run on your computer
 models/         a helper file one judge needs, downloaded by setup (not in git)
-rewriters.json  local model servers you added, if any (not in git)
+rewriters.json  model servers you added, if any (not in git)
 ui.py           Waterline's local server (Python standard library only)
 web/            the page: HTML, CSS, JavaScript, the animated background, fonts
 mac/            the Mac app (Swift), its icon, and the install and uninstall scripts
@@ -236,7 +267,7 @@ AGENTS.md       the rules for AI assistants
 
 - Only Sapling steers the rewrite. The judges score the same text and never steer, so their numbers show how a rewrite aimed at Sapling carries over to detectors it wasn't aimed at. Results describe the rewriter and detectors named in each run, at the versions logged with it.
 - The judges read 512 tokens at a time. A longer text is scored in chunks and averaged, and under about 75 words their scores are less reliable.
-- A Claude rewrite can't be repeated exactly: the API takes no seed. A local model is sent a seed, and how closely it repeats depends on the app.
+- A Claude rewrite can't be repeated exactly: the API takes no seed. A local model is sent a seed, and how closely it repeats depends on the app. A model at OpenAI, Gemini or OpenRouter is sent a seed and a temperature where it takes them; one that takes no temperature rewrites the same way in every round.
 - Whether the rewritten text still reads well is a human judgment. The bench measures rounds, cost and factual damage, not style. A `human_review` column is there for your verdict.
 - T5 rewrites are sampled: the same seed, device and settings repeat a run, and different ones won't.
 

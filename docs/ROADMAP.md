@@ -12,12 +12,14 @@ Where the bench is going: more detectors scoring each run, and stronger rewriter
 | Judges | GPTTrace Ettin-150M and DeBERTa-ConPara score the original and every round, on your computer |
 | Rewriter choice | `--rewriter` and a menu on the page: the T5 paraphraser on your computer (default), or Claude Opus 5.5, Sonnet 5.5 or Haiku 5.5 in Anthropic's cloud |
 | Your own local model | Any model in Ollama, LM Studio or another app that answers the OpenAI chat format can be the rewriter, with nothing more leaving your computer |
+| Other cloud models | A model at OpenAI, Google Gemini or OpenRouter can be the rewriter, each with its own key; another service in the same format can be added by hand |
 
 ## Next (runs on an 8 GB Mac)
 
 | Step | What | Why |
 |---|---|---|
 | Local models, measured | Runs with a small local model (candidate: Qwen3-4B) on real samples, and a run with LM Studio | The option is built and checked against Ollama, but not yet used on real samples |
+| Cloud models, run live | A run with a real key at OpenAI, at Google Gemini and through OpenRouter | The option is built and checked against stand-in servers, but not yet against the live services |
 | Rewriters side by side | A summary view that lines up the same sample across rewriters: rounds, cost, damage and each judge | The point of having more than one rewriter |
 
 ## Later (needs about 32 GB of memory)
