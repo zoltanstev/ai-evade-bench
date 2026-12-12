@@ -10,8 +10,11 @@
   const MIN_P = 10, MAX_P = 50, DEFAULT_P = 50, STEP_P = 5;   // the pass line, in % (bench.py: 10% to 50%)
   const S = {
     busy: false, job: null, samples: [], quota: null, pass: DEFAULT_P, seq: 0,
-    live: null, file: null, offline: false, histories: {},
+    live: null, file: null, offline: false, histories: {}, claudeKey: false,
   };
+  // the judges: free detectors on this Mac that score each round but never steer
+  const JUDGES = [['gpttrace', 'GPTTrace'], ['conpara', 'ConPara']];
+  const REWRITERS = { t5: 'T5', opus: 'Claude Opus 5.5', sonnet: 'Claude Sonnet 5.5', haiku: 'Claude Haiku 5.5' };
   const mesh = () => window.WaterlineMesh || { setEnergy() {}, pulse() {} };
 
   // ---------------------------------------------------------------- small helpers
@@ -143,9 +146,30 @@
     if (!S.busy && S.live && !S.live.sample && !S.live.pts.length) drawChart($('#chart'), [], n / 100);   // the empty chart shows the line
   });
 
+  // ---------------------------------------------------------------- the rewriter picker
+  function rewriterChoice() {
+    const r = $('#box').elements.rewriter;
+    return r && REWRITERS[r.value] ? r.value : 't5';
+  }
+  function updateRewriter() {
+    const hint = $('#rw-hint');
+    const v = rewriterChoice();
+    $$('#rw input').forEach((i) => { i.disabled = i.value !== 't5' && !S.claudeKey; });
+    if (v === 't5') {
+      hint.dataset.tone = '';
+      hint.replaceChildren('T5 rewrites on this Mac. Only the scoring leaves it, to Sapling.',
+        ...(S.claudeKey ? [] : [' The Claude options need an Anthropic key: run ', el('code', '', './setup.sh --anthropic-key'), ' in Terminal.']));
+    } else {
+      hint.dataset.tone = 'cloud';
+      hint.textContent = `${REWRITERS[v]} runs in Anthropic's cloud: the sentences being rewritten are sent to Anthropic, with your own Anthropic key, and billed to it. The fact lock still checks every sentence.`;
+    }
+  }
+  $$('#rw input').forEach((i) => i.addEventListener('change', updateRewriter));
+
   function runOptions() {
     const box = $('#box');
-    const o = { threshold: S.pass / 100 };
+    const o = { threshold: S.pass / 100, rewriter: rewriterChoice() };
+    if (!box.elements.judges.checked) o.judges = false;
     for (const k of ['topk', 'retries']) {
       const v = box.elements[k].value.trim();
       if (v !== '') o[k] = v;
@@ -359,6 +383,7 @@
   function drawChart(svg, pts, th, emptyText) {
     const W = 640, H = 280, L = 46, R = 18, T = 18, B = 36;
     svg.replaceChildren();
+    if (svg.id === 'chart') drawKey(pts);
     const y = (p) => T + (1 - p) * (H - T - B);
     const slots = Math.max(pts.length - 1, 5);
     const x = (i) => L + (W - L - R) * i / slots;
@@ -400,7 +425,33 @@
     const lp = pts[pts.length - 1];
     const vt = svgEl('text', { class: 'val-t', x: x(pts.length - 1), y: y(lp.p) - 14, 'text-anchor': pts.length > 1 ? 'middle' : 'start' });
     vt.textContent = pct(lp.p) + '%';
+    // the judges: dashed lines under the Sapling line (they score, they don't steer)
+    const first = svg.querySelector('.area');
+    JUDGES.forEach(([id], n) => {
+      const js = pts.map((p, i) => [i, p.j && typeof p.j[id] === 'number' ? p.j[id] : null]).filter((q) => q[1] != null);
+      if (!js.length) return;
+      const g = svgEl('g');
+      g.append(svgEl('path', { class: `ln-j ln-j${n}`, d: js.map(([i, v], k) => `${k ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ') }));
+      js.forEach(([i, v]) => g.append(svgEl('circle', { class: `pt-j pt-j${n}`, cx: x(i), cy: y(v), r: 3 })));
+      svg.insertBefore(g, first);
+    });
     svg.append(vt);
+  }
+
+  // the key under the big chart, shown once a judge has scored
+  function drawKey(pts) {
+    const key = $('#chart-key');
+    const seen = JUDGES.filter(([id]) => pts.some((p) => p.j && typeof p.j[id] === 'number'));
+    key.hidden = !seen.length;
+    if (!seen.length) return;
+    const item = (cls, text) => { const s = el('span'); s.append(el('i', cls), document.createTextNode(text)); return s; };
+    key.replaceChildren(item('', 'Sapling (steers the rewriting)'),
+      ...seen.map(([id, label]) => item(`k-j k-j${JUDGES.findIndex((j) => j[0] === id)}`, `${label} (judge on this Mac)`)));
+  }
+  function judgesText(a, b) {
+    const parts = JUDGES.filter(([id]) => a && b && typeof a[id] === 'number' && typeof b[id] === 'number')
+      .map(([id, label]) => `${label} ${pct(a[id])}% to ${pct(b[id])}%`);
+    return parts.length ? ` Judges: ${parts.join(', ')}.` : '';
   }
 
   function historyPoints(h) {
@@ -409,7 +460,7 @@
     for (const r of h.rounds || []) {
       if (r.noop || r.ai_prob == null) continue;
       if (r.round === 'stability') { stab++; pts.push({ label: 'R' + stab, p: r.ai_prob, stab: true }); }
-      else pts.push({ label: String(r.round), p: r.ai_prob, stab: false });
+      else pts.push({ label: String(r.round), p: r.ai_prob, stab: false, j: r.judges || null });
     }
     return pts;
   }
@@ -531,7 +582,7 @@
         case 'score': {
           if (ev.round === 'stability') L.pts.push({ label: 'R' + ev.n, p: ev.ai_prob, stab: true });
           else {
-            L.pts.push({ label: String(ev.round), p: ev.ai_prob, stab: false });
+            L.pts.push({ label: String(ev.round), p: ev.ai_prob, stab: false, j: ev.judges || null });
             L.round = ev.round;
             if (ev.rewritten != null) { L.lock[0] += ev.rewritten; L.lock[1] += ev.kept; }
             if (ev.numbers_changed != null) L.damage = { numbers: ev.numbers_changed, names: ev.names_lost, junk: ev.junk };
@@ -570,6 +621,8 @@
             else if (ev.stop === 'noop') msg = `Stopped after ${plural(ev.rounds, 'round')}: the rewriter stopped changing the text. Its lowest score was ${pct(ev.prob_final)}%.${kept}`;
             else msg = `Still reads AI after ${plural(ev.rounds, 'round')}: ${span}.`;
           }
+          msg += judgesText(ev.judges_start, ev.judges_final);
+          if (ev.usd != null && ev.usd !== '') msg += ` ${REWRITERS[ev.rewriter] || 'Claude'} cost about $${Number(ev.usd).toFixed(2)}.`;
           L.lastMsg = { tone: tone === 'warn' ? 'warn' : tone, badge: ev.passed === 'yes' ? 'Passed' : ev.detector_pass === 'yes' ? 'Facts changed' : 'Not passed', text: `${ev.sample}: ${msg}` };
           L.current = null;
           this.offer(ev.sample);
@@ -1050,7 +1103,8 @@
     const th = (h.config && h.config.threshold) || 0.5;
     const table = el('table');
     const head = el('tr');
-    for (const c of ['Round', 'AI score', 'Reads as', 'Rewrite', 'Fact lock', 'Words changed', 'Characters', 'Total']) head.append(el('th', '', c));
+    const jcols = JUDGES.filter(([id]) => h.rounds.some((r) => r.judges && typeof r.judges[id] === 'number'));
+    for (const c of ['Round', 'AI score', 'Reads as', ...jcols.map((j) => j[1]), 'Rewrite', 'Fact lock', 'Words changed', 'Characters', 'Total']) head.append(el('th', '', c));
     const thead = el('thead'); thead.append(head);
     const tbody = el('tbody');
     let stab = 0;
@@ -1062,6 +1116,7 @@
       cell(label, true);
       cell(r.ai_prob == null ? '--' : pct(r.ai_prob) + '%', true);
       const rd = el('td'); const sp = el('span', reads === 'human' ? 't-human' : 't-ai', reads); rd.append(sp); tr.append(rd);
+      for (const [id] of jcols) cell(r.judges && typeof r.judges[id] === 'number' ? pct(r.judges[id]) + '%' : '', true);
       cell(r.action || (r.round === 0 ? 'original' : ''));
       cell(r.rewritten == null ? '' : `${r.rewritten} rewritten, ${r.kept} kept`);
       cell(r.changed_share == null ? '' : (r.changed_share * 100).toFixed(1) + '%', true);
@@ -1074,7 +1129,8 @@
     save.type = 'button';
     save.style.marginTop = '16px';
     save.addEventListener('click', () => runQuick('table', name, save));
-    const fine = el('p', 'fine', `Run ${h.run || ''}. Pass line ${linePct(th)}%. Save it as files runs /bench table ${name}, which writes the table and a plot into results/. This table shows scores and counts only; the text itself is under Open final text.`);
+    const who = `Rewriter: ${REWRITERS[h.config && h.config.rewriter] || 'T5'}${h.final && h.final.usd != null ? `, about $${Number(h.final.usd).toFixed(2)}` : ''}. ${jcols.length ? 'The judge columns are free detectors on this Mac: they score each round but never steer. ' : ''}`;
+    const fine = el('p', 'fine', `Run ${h.run || ''}. Pass line ${linePct(th)}%. ${who}Save it as files runs /bench table ${name}, which writes the table and a plot into results/. This table shows scores and counts only; the text itself is under Open final text.`);
     const wrap = el('div');
     wrap.style.overflowX = 'auto';
     wrap.append(table);
@@ -1121,6 +1177,8 @@
     S.samples = st.samples || [];
     S.seq = st.seq || 0;
     S.boot = st.boot;
+    S.claudeKey = !!st.claude_key;
+    updateRewriter();
     renderCards();
     if (st.quota) renderQuota(st.quota);
     if (st.job) {

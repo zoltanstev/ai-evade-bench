@@ -97,6 +97,17 @@
         </div>
         <p class="rounds-hint">Pick a pass line from 10% to 50%. The bench keeps rewriting until the AI score drops below it. It stops early if 5 rounds in a row don't beat the lowest score so far, and never goes past 50 rounds.</p>
 
+        <fieldset class="rw" id="rw">
+          <legend class="picker-l">Rewriter</legend>
+          <div class="rw-opts">
+            <label class="rw-opt"><input type="radio" name="rewriter" value="t5" checked><span>T5 <small>on this Mac</small></span></label>
+            <label class="rw-opt"><input type="radio" name="rewriter" value="opus"><span>Claude Opus 5.5 <small>cloud</small></span></label>
+            <label class="rw-opt"><input type="radio" name="rewriter" value="sonnet"><span>Claude Sonnet 5.5 <small>cloud</small></span></label>
+            <label class="rw-opt"><input type="radio" name="rewriter" value="haiku"><span>Claude Haiku 5.5 <small>cloud</small></span></label>
+          </div>
+          <p class="rw-hint" id="rw-hint" aria-live="polite">T5 rewrites on this Mac. Only the scoring leaves it, to Sapling.</p>
+        </fieldset>
+
         <div class="more-row">
           <details class="more">
             <summary>About this sample <span>optional</span></summary>
@@ -118,6 +129,7 @@
             <div class="fields">
               <label>Sentences per round <input name="topk" type="number" min="1" max="20" placeholder="3"></label>
               <label>Fact-lock retries <input name="retries" type="number" min="0" max="10" placeholder="2"></label>
+              <label class="check"><input type="checkbox" name="judges" checked> Score with the free judges</label>
               <label class="check"><input type="checkbox" name="norun"> Add it without running</label>
             </div>
           </details>
@@ -141,7 +153,7 @@
           <b id="rail-quota">Checking</b>
           <span class="v" id="rail-quota-sub"></span>
         </div>
-        <p class="rail-note">Sample text goes to corpus/ and to Sapling for scoring, with zero retention. This page shows a final text only when you open it here.</p>
+        <p class="rail-note">Sample text goes to corpus/ and to Sapling for scoring, with zero retention. If you pick a Claude rewriter, the sentences being rewritten also go to Anthropic. The judges run on this Mac. This page shows a final text only when you open it here.</p>
       </aside>
     </div>
     <a class="scroll-cue" href="#run" aria-label="Down to the live run"><span></span></a>
@@ -174,6 +186,7 @@
           </div>
           <div class="chart-wrap">
             <svg class="chart" id="chart" viewBox="0 0 640 280" role="img" aria-label="AI score by round"></svg>
+            <p class="chart-key" id="chart-key" hidden></p>
           </div>
         </div>
 

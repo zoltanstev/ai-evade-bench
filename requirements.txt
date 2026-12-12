@@ -6,4 +6,6 @@ sentencepiece>=0.2
 texthumanizer==1.1.3   # the paraphrase model, its prompt and term masking come from this version
 matplotlib>=3.8        # charts for --table
 wordfreq>=3.1          # optional: a better word list for the junk check
+onnxruntime>=1.20      # the GPTTrace judge (judges.py)
+anthropic>=2.0         # only used when --rewriter picks Claude
 # ui.py (the Waterline page) needs only the Python standard library

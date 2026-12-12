@@ -381,6 +381,20 @@ def env_key():
     return None
 
 
+def claude_key_present():
+    """Whether an Anthropic key for the Claude rewriter is set. The key itself is never read out
+    of this function, sent to the page or used here: only bench.py uses it, for Anthropic."""
+    if os.environ.get(bench.CLAUDE_KEY_NAME):
+        return True
+    p = ROOT / ".env"
+    if p.exists():
+        for line in p.read_text().splitlines():
+            k, _, v = line.strip().partition("=")
+            if k.strip() == bench.CLAUDE_KEY_NAME and v.strip().strip('"').strip("'"):
+                return True
+    return False
+
+
 QUOTA_FIELDS = ("api_access", "blocked_reason", "message", "retry_after", "daily_limit",
                 "used_today", "remaining_day", "resets_at", "monthly_quota", "used_month",
                 "remaining_month", "month_start")
@@ -428,9 +442,11 @@ QUOTA = Quota()
 # ---------------------------------------------------------------- samples and history (numbers only)
 
 # only what the page shows: numbers, yes/no and a timestamp (no free-text columns such as human_review)
+JUDGE_IDS = tuple(j["id"] for j in bench.judges.SPECS)
 ROW_FIELDS = ("passed", "detector_pass", "rounds_used", "prob_start", "prob_final",
               "numbers_changed", "names_lost", "junk_fragments", "chars_used", "seconds_active",
-              "timestamp")
+              "timestamp", "rewriter", "rewriter_usd",
+              *(f"{j}_{w}" for j in JUDGE_IDS for w in ("start", "final")))
 _COUNTS = {}    # corpus file -> (mtime, size, words, chars): each text is read once, to count it
 
 
@@ -508,6 +524,14 @@ def history(name):
     return {"sample": name, "run": None, "rounds": [], "config": {}, "final": None}
 
 
+def _judges(d):
+    """A log record's judge scores, copied number by number, for the judges this version knows."""
+    if not isinstance(d, dict):
+        return None
+    out = {k: _num(d.get(k)) for k in JUDGE_IDS}
+    return {k: v for k, v in out.items() if v is not None} or None
+
+
 def _read_log(name, log):
     config, final, rounds = {}, None, []
     for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -518,12 +542,16 @@ def _read_log(name, log):
         r = s.get("round")
         if r == "config":
             config = {"threshold": _num(s.get("threshold")), "max_rounds": _num(s.get("round_ceiling", s.get("max_rounds")), int),
-                      "top_k": _num(s.get("top_k"), int)}
+                      "top_k": _num(s.get("top_k"), int),
+                      "rewriter": s.get("rewriter_name") if s.get("rewriter_name") in bench.REWRITERS else "t5"}
         elif r == "final":
             fl = s.get("fact_lock_totals") or {}
             final = {"passed": s.get("passed") if s.get("passed") in ("yes", "no") else None,
                      "detector_pass": s.get("detector_pass") if s.get("detector_pass") in ("yes", "no") else None,
                      "seconds_active": _num(s.get("seconds_active")),
+                     "usd": _num((s.get("claude_totals") or {}).get("usd")),
+                     "judges_start": _judges(s.get("judges_start")),
+                     "judges_final": _judges(s.get("judges_final")),
                      "fact_lock": {k: _num(fl.get(k), int) for k in
                                    ("accepted_first_try", "accepted_after_retry", "kept_original",
                                     "short_verbatim")}}
@@ -543,6 +571,7 @@ def _read_log(name, log):
                 "names_lost": _num(s.get("names_lost"), int),
                 "junk": _num(s.get("junk_fragments"), int),
                 "rewrite_s": _num(s.get("rewrite_s")), "api_s": _num(s.get("api_s")),
+                "judges": _judges(s.get("judges")),
             })
     return {"sample": name, "run": log.stem.rsplit("__", 1)[1], "config": config, "rounds": rounds,
             "final": final}
@@ -576,6 +605,15 @@ def _options(body):
                 raise Refused(f"The pass line must be between {bench.pct(lo)} and {bench.pct(hi)}.")
             raise Refused(f"Run setting {k} must be between {lo} and {hi}.")
         flags += [flag, str(v)]
+    rw = opts.get("rewriter")
+    if rw not in (None, "", "t5"):
+        if not isinstance(rw, str) or rw not in bench.REWRITERS:
+            raise Refused("Unknown rewriter.")
+        if bench.REWRITERS[rw]["cloud"] and not claude_key_present():
+            raise Refused("The Claude rewriter needs an Anthropic key. Run ./setup.sh --anthropic-key in Terminal.")
+        flags += ["--rewriter", rw]
+    if opts.get("judges") is False:
+        flags += ["--no-judges"]
     return flags
 
 
@@ -773,7 +811,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/state":
                 return self._json({"ok": True, "boot": BOOT, "busy": FEED.busy(), "job": FEED.job,
                                    "items": FEED.job_items(), "seq": FEED.seq,
-                                   "samples": samples(), "quota": QUOTA.data})
+                                   "samples": samples(), "quota": QUOTA.data,
+                                   "claude_key": claude_key_present()})
             if url.path == "/api/samples":
                 return self._json({"ok": True, "samples": samples(), "busy": FEED.busy()})
             if url.path == "/api/quota":

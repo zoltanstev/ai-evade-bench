@@ -5,6 +5,9 @@ corpus/*
 !corpus/.gitkeep
 results/
 
+# Judge files downloaded by setup.sh (third-party, never committed)
+models/
+
 # Local environment
 venv/
 .venv/

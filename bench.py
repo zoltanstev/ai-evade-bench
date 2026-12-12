@@ -19,14 +19,24 @@ number, a number word or one of the original's proper nouns, or adds junk, is ge
 or left as it was. Nothing adds mistakes on purpose. What counts as a fact or as damage is
 defined once, in the facts section.
 
-Everything is in this one file. Sections, in order: settings, quota, scoring, rewriting steps,
-facts, rewriter (fact-locked T5), rewrite measures, corpus/provenance, results files, the
-per-sample run, modes (estimate, summary, table, recheck), main.
+The rewriter is the T5 paraphraser on this computer unless --rewriter picks Claude (opus, sonnet
+or haiku). Claude runs in Anthropic's cloud: the sentences being rewritten are sent there with the
+bench's own Anthropic key (BENCH_ANTHROPIC_API_KEY in .env), and nothing else is. Either way the
+same fact lock checks every rewritten sentence.
+
+Judges (judges.py) are free AI detectors that run on this computer. They score the original,
+every round and the final text, but never pick what gets rewritten: Sapling alone steers.
+
+Everything is in this one file, apart from the judges. Sections, in order: settings, quota,
+scoring, rewriting steps, facts, rewriter (fact-locked T5 or Claude), judges, rewrite measures,
+corpus/provenance, results files, the per-sample run, modes (estimate, summary, table, recheck),
+main.
 
 Privacy: nothing printed to the terminal contains sample text. The screen shows scores, counts
 and status only. Lists of what was damaged, and every rewritten sentence, are kept in the
 run log (results/logs/), and the texts in corpus/ and results/outputs/. The local web page
-(ui.py, `./run.sh ui`) runs this same file and reads the same counts-only output.
+(ui.py, `./run.sh ui`) runs this same file and reads the same counts-only output. With a
+Claude rewriter, the sentences being rewritten also go to Anthropic; the judges send nothing.
 """
 import argparse
 import contextlib
@@ -53,6 +63,8 @@ if os.environ.get("BENCH_EVENTS") == "1":
     signal.signal(signal.SIGINT, lambda *_: _EARLY_STOP.append(True))
 
 import httpx  # noqa: E402
+
+import judges  # noqa: E402  (the free local detectors; nothing heavy loads until a run uses them)
 
 ROOT = Path(__file__).resolve().parent
 CORPUS = ROOT / "corpus"
@@ -85,6 +97,7 @@ CSV_COLUMNS = [
     "output_file",
     # added later (existing rows are migrated with these left blank)
     "junk_fragments", "noop_rounds", "notes",
+    "rewriter", "rewriter_usd", *[f"{j['id']}_{w}" for j in judges.SPECS for w in ("start", "final")],
 ]
 STAB_COLUMNS = ["sample", "output_file", "check_time", "hours_since_pass",
                 "ai_prob", "verdict", "detector_version", "chars_used"]
@@ -215,6 +228,19 @@ def watch_parent():
 
 
 REWRITER_ID = "fact-locked T5 (texthumanizer 1.1.3 model, prompt, sampling, cleanup)"
+REWRITERS = {   # --rewriter: name -> what rewrites. price: USD per million tokens (input, output)
+    "t5": {"label": "T5 paraphraser (on this computer)", "model": None, "cloud": False},
+    "opus": {"label": "Claude Opus 5.5 (Anthropic cloud)", "model": "claude-opus-5-5", "cloud": True,
+             "price": (4.00, 20.00), "fallbacks": True},
+    "sonnet": {"label": "Claude Sonnet 5.5 (Anthropic cloud)", "model": "claude-sonnet-5-5", "cloud": True,
+               "price": (2.00, 10.00), "fallbacks": True},
+    "haiku": {"label": "Claude Haiku 5.5 (Anthropic cloud)", "model": "claude-haiku-5-5", "cloud": True,
+              "price": (0.10, 0.50), "fallbacks": False},   # Haiku has no refusal fallback
+}
+ANTHROPIC_URL = "https://api.anthropic.com"
+# Its own name on purpose: Claude Code and other tools read ANTHROPIC_API_KEY, and must never pick
+# up (or bill) the bench's key, nor the bench theirs.
+CLAUDE_KEY_NAME = "BENCH_ANTHROPIC_API_KEY"
 
 
 # ---------------------------------------------------------------- quota
@@ -594,7 +620,7 @@ def _th():
 
 MODEL = "humarin/chatgpt_paraphraser_on_T5_base"   # texthumanizer 1.1.3 DEFAULT_MODEL
 
-CONFIG = {"device": None, "seed": 0, "batch_size": 16, "fact_retries": 2}
+CONFIG = {"device": None, "seed": 0, "batch_size": 16, "fact_retries": 2, "rewriter": "t5"}
 TIMING = {"load_s": 0.0, "generate_calls": 0, "generate_s": 0.0,
           "sentences_generated": 0, "sentences_skipped_short": 0}
 
@@ -612,9 +638,20 @@ _LOAD_LOCK = threading.Lock()
 TOKEN_RE = re.compile(r"__[A-Z]+\d{4}__")
 
 
-def configure(device="auto", seed=0, batch_size=16, fact_retries=2):
+def configure(device="auto", seed=0, batch_size=16, fact_retries=2, rewriter="t5"):
     CONFIG.update(device=device, seed=seed, batch_size=max(1, int(batch_size)),
-                  fact_retries=max(0, int(fact_retries)))
+                  fact_retries=max(0, int(fact_retries)), rewriter=rewriter)
+
+
+def rewriter_spec():
+    return REWRITERS[CONFIG["rewriter"]]
+
+
+def rewriter_id():
+    spec = rewriter_spec()
+    if not spec["cloud"]:
+        return REWRITER_ID
+    return f"fact-locked {spec['label']} (texthumanizer 1.1.3 term masking and cleanup)"
 
 
 def lock_config():
@@ -727,7 +764,14 @@ def _cleanup(out, sentence):
     return out
 
 
-def _generate(prompts_in, diversity):
+def _generate(prompts_in, diversity, attempt=0):
+    """One paraphrase per input from the chosen rewriter. Order is preserved."""
+    if rewriter_spec()["cloud"]:
+        return _claude_generate(prompts_in, attempt)
+    return _t5_generate(prompts_in, diversity)
+
+
+def _t5_generate(prompts_in, diversity):
     """One paraphrase per input, in batched generate() calls. Order is preserved."""
     m = load()
     tok, model, torch = m["tok"], m["model"], m["torch"]
@@ -754,6 +798,182 @@ def _generate(prompts_in, diversity):
     return results
 
 
+# ---------------------------------------------------------------- Claude generation
+#
+# --rewriter opus | sonnet | haiku. A drop-in for _t5_generate: the same masked sentences in, one
+# paraphrase each out, and the same fact lock on every reply. Each request stands alone: the
+# instructions below and the sentences, nothing else (no conversation, no files, no folder). The
+# key is the bench's own, from .env; nothing set for other tools is used.
+
+CLAUDE_BATCH = 40          # sentences per request
+CLAUDE_EFFORT = "medium"
+CLAUDE_MAX_TOKENS = 16000
+CLAUDE_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+CLAUDE = {"requests": 0, "input_tokens": 0, "output_tokens": 0, "usd": 0.0, "refusals": 0,
+          "bad_replies": 0, "fallback_replies": 0, "last_call_empty": False}
+CLAUDE_COUNTS = ("requests", "input_tokens", "output_tokens", "refusals", "bad_replies", "fallback_replies")
+_CLAUDE_CLIENT = {}
+CLAUDE_SYSTEM = (
+    "You paraphrase sentences for a research benchmark that measures how AI-text detectors respond "
+    "to rewriting. Rewrite each sentence so it says exactly the same thing in different words. Keep "
+    "every number, date, name, unit and fact exactly as written; add nothing and leave nothing out. "
+    "Keep each placeholder such as __TERM0001__ exactly as it appears. Return one rewrite for every "
+    "sentence, with its id.")
+CLAUDE_RETRY_NOTE = (
+    "An earlier rewrite of these sentences was refused because it changed a number or a name, added "
+    "a name, dropped a placeholder or used a word that isn't real. Keep all of those exactly.")
+CLAUDE_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["rewrites"],
+    "properties": {"rewrites": {"type": "array", "items": {
+        "type": "object", "additionalProperties": False, "required": ["id", "text"],
+        "properties": {"id": {"type": "integer"}, "text": {"type": "string"}}}}}}
+
+
+def claude_key():
+    load_env()
+    return os.environ.get(CLAUDE_KEY_NAME) or None
+
+
+def _claude_client():
+    if not _CLAUDE_CLIENT:
+        key = claude_key()
+        if not key:
+            raise StopRun("the Claude rewriter needs an Anthropic key: run ./setup.sh --anthropic-key in Terminal")
+        import anthropic
+        # the bench's own key and Anthropic's own address: nothing inherited from the environment
+        # (another tool's key, an `ant auth login` profile or a different address)
+        for v in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_PROFILE",
+                  "ANTHROPIC_CUSTOM_HEADERS"):
+            os.environ.pop(v, None)
+        _CLAUDE_CLIENT.update(client=anthropic.Anthropic(api_key=key, base_url=ANTHROPIC_URL,
+                                                         max_retries=3, timeout=300.0), lib=anthropic)
+    return _CLAUDE_CLIENT
+
+
+def _claude_call(req, spec):
+    c = _CLAUDE_CLIENT
+    lib = c["lib"]
+    try:
+        if spec["fallbacks"]:   # a refused request is re-run on Anthropic's fallback model (logged)
+            return c["client"].beta.messages.create(**req, betas=[CLAUDE_FALLBACK_BETA], fallbacks="default")
+        return c["client"].messages.create(**req)
+    except lib.AuthenticationError:
+        raise StopRun("Anthropic refused the key. Replace it with ./setup.sh --anthropic-key")
+    except lib.PermissionDeniedError:
+        raise StopRun(f"this Anthropic key can't use {spec['model']}")
+    except lib.RateLimitError:
+        raise StopRun("Anthropic's rate limit or spending limit is still in force after retries; try later")
+    except lib.APIStatusError as e:   # (the message isn't printed: keep sample text off the screen)
+        raise StopRun(f"Anthropic returned error {e.status_code} (request {e.request_id or 'unknown'})")
+    except lib.APIConnectionError:
+        raise StopRun("couldn't reach Anthropic (network); try again later")
+
+
+def _claude_generate(prompts_in, attempt):
+    spec = rewriter_spec()
+    _claude_client()
+    out = list(prompts_in)   # a sentence that doesn't come back stays as it was: the lock keeps it
+    usable = 0
+    for k in range(0, len(prompts_in), CLAUDE_BATCH):
+        part = list(range(k, min(k + CLAUDE_BATCH, len(prompts_in))))
+        user = json.dumps({"sentences": [{"id": i, "text": prompts_in[i]} for i in part]}, ensure_ascii=False)
+        if attempt:
+            user = CLAUDE_RETRY_NOTE + "\n\n" + user
+        req = {"model": spec["model"], "max_tokens": CLAUDE_MAX_TOKENS, "system": CLAUDE_SYSTEM,
+               "messages": [{"role": "user", "content": user}],
+               "output_config": {"effort": CLAUDE_EFFORT,
+                                 "format": {"type": "json_schema", "schema": CLAUDE_SCHEMA}}}
+        t = time.monotonic()
+        try:
+            resp = _claude_call(req, spec)
+        finally:
+            TIMING["generate_s"] += time.monotonic() - t
+        TIMING["generate_calls"] += 1
+        TIMING["sentences_generated"] += len(part)
+        u = resp.usage
+        tin, tout = u.input_tokens or 0, u.output_tokens or 0
+        CLAUDE.update(requests=CLAUDE["requests"] + 1, input_tokens=CLAUDE["input_tokens"] + tin,
+                      output_tokens=CLAUDE["output_tokens"] + tout,
+                      usd=CLAUDE["usd"] + (tin * spec["price"][0] + tout * spec["price"][1]) / 1e6)
+        if resp.model != spec["model"]:
+            CLAUDE["fallback_replies"] += 1
+        if resp.stop_reason == "refusal":
+            CLAUDE["refusals"] += 1
+            continue
+        texts = [b.text for b in resp.content if b.type == "text"]
+        try:
+            items = json.loads(texts[-1])["rewrites"]
+        except (IndexError, TypeError, ValueError, KeyError):
+            CLAUDE["bad_replies"] += 1   # cut off or not the asked-for shape: these stay as they were
+            continue
+        want = set(part)
+        usable += 1
+        for it in items if isinstance(items, list) else []:
+            if isinstance(it, dict) and it.get("id") in want and isinstance(it.get("text"), str):
+                out[it["id"]] = it["text"]
+                want.discard(it["id"])
+    CLAUDE["last_call_empty"] = not usable   # every request refused or unusable: asking again won't help
+    return out
+
+
+def check_claude():
+    """Is the Anthropic key good, and which Claude rewriters can it use? Free: lists models only."""
+    if not claude_key():
+        sys.exit("No Anthropic key yet. Run ./setup.sh --anthropic-key in Terminal (it's typed at a hidden prompt).")
+    c = _claude_client()
+    for name, spec in REWRITERS.items():
+        if not spec["cloud"]:
+            continue
+        try:
+            c["client"].models.retrieve(spec["model"])
+            print(f"  --rewriter {name}: {spec['label']} is available to this key")
+        except c["lib"].AuthenticationError:
+            sys.exit("  Anthropic refused the key. Replace it with ./setup.sh --anthropic-key")
+        except c["lib"].NotFoundError:
+            print(f"  --rewriter {name}: {spec['model']} is not available to this key")
+        except c["lib"].APIConnectionError:
+            sys.exit("  Couldn't reach Anthropic (network).")
+
+
+# ---------------------------------------------------------------- judges
+#
+# Free detectors on this computer (judges.py). They score; they never steer. A judge that can't load
+# or score is left out with a note: the run goes on with Sapling.
+
+_JUDGES = {"loaded": None, "notes": []}
+_JUDGES_LOCK = threading.Lock()
+
+
+def get_judges():
+    with _JUDGES_LOCK:   # loaded once, possibly in the background while round 0 is being scored
+        if _JUDGES["loaded"] is None:
+            _JUDGES["loaded"] = judges.load(device="cpu", report=_JUDGES["notes"].append)
+        return _JUDGES["loaded"]
+
+
+def judge_scores(text):
+    """({judge id: score 0-1, higher = more AI-like}, {judge id: raw margin}, seconds). Local only."""
+    found = get_judges()
+    while _JUDGES["notes"]:
+        print(_JUDGES["notes"].pop(0))
+    t = time.monotonic()
+    scores, margins = {}, {}
+    for j in found:
+        try:
+            r = j.score(text)
+        except Exception as e:   # a judge is a view: never stop a run over one
+            print(f"  judge {j.label}: couldn't score this text ({type(e).__name__}); left out")
+            continue
+        if r["score"] is not None:
+            scores[j.id], margins[j.id] = round(r["score"], 4), round(r["margin"], 3)
+    return scores, margins, round(time.monotonic() - t, 2)
+
+
+def judges_line(scores):
+    labels = {s["id"]: s["label"] for s in judges.SPECS}
+    return ", ".join(f"{labels.get(k, k)} {v:.3f}" for k, v in scores.items())
+
+
 # ---------------------------------------------------------------- steps 3-4: retry, keep
 
 def _locked_paraphrase(sentences, diversity):
@@ -773,7 +993,9 @@ def _locked_paraphrase(sentences, diversity):
             break
         if attempt:
             FACT_LOCK["regenerations"] += len(pending)
-        raw = _generate([shielded[i][0] for i in pending], diversity)
+        raw = _generate([shielded[i][0] for i in pending], diversity, attempt)
+        if rewriter_spec()["cloud"] and CLAUDE["last_call_empty"]:
+            break   # Claude refused or sent nothing usable: keep the originals, don't pay to ask again
         still = []
         for i, out in zip(pending, raw):
             masked, mapping = shielded[i]
@@ -939,7 +1161,7 @@ def done_samples():
 
 # ---------------------------------------------------------------- one sample
 
-SETTING_KEYS = ("top_k", "threshold", "stability_repeats", "fact_retries")
+SETTING_KEYS = ("top_k", "threshold", "stability_repeats", "fact_retries", "rewriter", "judges")
 
 
 def saved_settings(name):
@@ -971,6 +1193,7 @@ def run_sample(s, args, key, budget):
         print(f"  resuming from checkpoint (round {st['rounds']}, phase {st['phase']})")
         run_id = st["run_id"]
         saved = {k: v for k, v in (st.get("settings") or {}).items() if k in SETTING_KEYS}
+        saved.setdefault("rewriter", "t5")   # a run started before the rewriter choice existed used T5
         if any(getattr(args, k) != v for k, v in saved.items()):
             args = argparse.Namespace(**{**vars(args), **saved})
             print("  keeping the settings it started with: "
@@ -982,6 +1205,8 @@ def run_sample(s, args, key, budget):
               "sent_mode": "sentence", "version": None, "stability": [],
               "settings": {k: getattr(args, k) for k in SETTING_KEYS}}
     CONFIG["fact_retries"] = args.fact_retries   # per sample: a resumed run's own value mustn't carry over
+    CONFIG["rewriter"] = args.rewriter
+    cloud = rewriter_spec()["cloud"]
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     log_path = LOG_DIR / f"{name}__{run_id}.jsonl"
 
@@ -1015,15 +1240,40 @@ def run_sample(s, args, key, budget):
     st.setdefault("best", None)   # the lowest-scoring version so far: round, rounds since, text, score
     if st["phase"] == "start":
         gi = gpu_info()
-        log({"round": "config", "rewriter": REWRITER_ID, "model": MODEL,
+        log({"round": "config", "rewriter": rewriter_id(), "rewriter_name": CONFIG["rewriter"],
+             "model": rewriter_spec()["model"] or MODEL,
+             **({"claude": {"effort": CLAUDE_EFFORT, "batch": CLAUDE_BATCH, "endpoint": ANTHROPIC_URL,
+                            "fallbacks": "default" if rewriter_spec()["fallbacks"] else "none",
+                            "price_per_mtok": list(rewriter_spec()["price"])}} if cloud else {}),
+             "judges": judges.describe() if args.judges else [],
              "device_requested": CONFIG["device"], "batch_size": CONFIG["batch_size"],
              "seed": CONFIG["seed"], "gpu_cuda": gi["cuda"], "gpu_mps": gi["mps"],
              "torch": gi["torch"], "round_ceiling": ROUND_CEILING, "stall_rounds": STALL_ROUNDS, "top_k": args.top_k,
              "threshold": th, "stability_repeats": args.stability_repeats,
              "fact_lock": lock_config(),
              "corpus_sha256": hashlib.sha256(s["text"].encode("utf-8")).hexdigest()})
-    # load T5 in the background while the round-0 API call is in flight
-    threading.Thread(target=load, daemon=True).start()
+    def warm():   # load T5 and the judges in the background while the round-0 API call is in flight
+        if not cloud:
+            load()
+        if args.judges:
+            get_judges()
+    threading.Thread(target=warm, daemon=True).start()
+
+    def judged(text):
+        if not args.judges:
+            return {}, {}
+        js, jm, secs = judge_scores(text)
+        if js:
+            print(f"           judges: {judges_line(js)}  (local, {secs}s)")
+        return js, {"judges": js, "judges_margin": jm, "judges_s": secs} if js else {}
+
+    def claude_delta(before):
+        if not cloud:
+            return {}
+        d = {k: CLAUDE[k] - before[k] for k in CLAUDE_COUNTS}
+        d["usd"] = round(CLAUDE["usd"] - before["usd"], 6)
+        st["claude"] = {k: (st.get("claude") or {}).get(k, 0) + d[k] for k in (*CLAUDE_COUNTS, "usd")}
+        return {"claude": d}
 
     def phase_snapshot():
         return {**TIMING, **{f"lock_{k}": v for k, v in FACT_LOCK.items()}}
@@ -1049,13 +1299,16 @@ def run_sample(s, args, key, budget):
         if not res["sentences"]:
             st["sent_mode"] = "doc_only"
             print("  sentence scores unavailable -> whole-document rewrites only (logged)")
+        print(f"  round 0: ai_prob={res['ai_prob']:.4f}  (api {api_s}s)")
+        js, jlog = judged(st["text"])
+        st["judges_start"] = js
         log({"round": 0, "attempt": 0, "action": "score original",
              "ai_prob": round(res["ai_prob"], 4), "classification": "human" if res["ai_prob"] < th else "ai",
              "chars": res["chars"], "cum_chars": st["chars"], "api_s": api_s,
-             "sentence_scores": len(res["sentences"]), "detector_version": res["version"]})
-        print(f"  round 0: ai_prob={res['ai_prob']:.4f}  (api {api_s}s)")
-        event("score", sample=name, round=0, ai_prob=round(res["ai_prob"], 4), cum_chars=st["chars"])
-        st["best"] = {"round": 0, "since": 0, "text": st["text"], "res": res}
+             "sentence_scores": len(res["sentences"]), "detector_version": res["version"], **jlog})
+        event("score", sample=name, round=0, ai_prob=round(res["ai_prob"], 4), cum_chars=st["chars"],
+              judges=js)
+        st["best"] = {"round": 0, "since": 0, "text": st["text"], "res": res, "judges": js}
         checkpoint()
     if st["best"] is None and st["last"]:   # a run stopped before this rule existed
         st["best"] = {"round": st["rounds"], "since": 0, "text": st["text"], "res": st["last"]}
@@ -1068,6 +1321,7 @@ def run_sample(s, args, key, budget):
         sents = st["last"]["sentences"]
         event("rewriting", sample=name, round=rnd, attempt=st["attempts"])
         before = phase_snapshot()
+        claude_before = dict(CLAUDE)
         t_rw = time.monotonic()
         if rnd == 1 or not sents:
             if rnd > 1:
@@ -1082,18 +1336,20 @@ def run_sample(s, args, key, budget):
                 new_text = timed(rewrite, st["text"], 0.7, args.seed)
         timing = {**phase_delta(before), "rewrite_s": round(time.monotonic() - t_rw, 2)}
         lock = lock_delta(before)
+        spent = claude_delta(claude_before)
         lock_msg = (f"fact lock: {lock['accepted_first_try'] + lock['accepted_after_retry']} rewritten, "
                     f"{lock['kept_original']} kept original")
         share = word_change_share(st["text"], new_text)
-        if new_text == st["text"]:
-            # nothing moved: flagged, not counted as a round, and not re-scored (score is unchanged)
+        if new_text.split() == st["text"].split():
+            # no word moved (a whole-document rewrite that kept every sentence still drops line
+            # breaks): flagged, not counted as a round, not re-scored, and the text stays as it was
             st["noop_rounds"] += 1
             st["noop_streak"] += 1
             log({"round": None, "attempt": st["attempts"], "action": action, "rewriter_noop": True,
                  "word_change_share": 0.0, "ai_prob": round(st["last"]["ai_prob"], 4),
                  "classification": "human" if st["last"]["ai_prob"] < th else "ai",
                  "chars": 0, "cum_chars": st["chars"], "api_s": 0.0, **timing,
-                 "fact_lock": lock, "rewritten_sentences": changed})
+                 "fact_lock": lock, "rewritten_sentences": changed, **spent})
             print(f"  attempt {st['attempts']}: {action} -> REWRITER NO-OP (text unchanged; not counted; "
                   f"{lock_msg})")
             event("noop", sample=name, attempt=st["attempts"], streak=st["noop_streak"])
@@ -1110,8 +1366,10 @@ def run_sample(s, args, key, budget):
         res, api_s = timed_score(new_text)   # may raise StopRun: the rewrite is redone on resume
         st.update(text=new_text, last=res, rounds=rnd, chars=st["chars"] + res["chars"],
                   version=res["version"] or st["version"])
+        print(f"           ai_prob={res['ai_prob']:.4f}  (api {api_s}s)")
+        js, jlog = judged(new_text)
         if res["ai_prob"] < st["best"]["res"]["ai_prob"]:
-            st["best"] = {"round": rnd, "since": 0, "text": new_text, "res": res}
+            st["best"] = {"round": rnd, "since": 0, "text": new_text, "res": res, "judges": js}
         else:
             st["best"]["since"] += 1
         c = corruption(s["text"], new_text)
@@ -1120,10 +1378,11 @@ def run_sample(s, args, key, budget):
              "classification": "human" if res["ai_prob"] < th else "ai",
              "chars": res["chars"], "cum_chars": st["chars"], "api_s": api_s, **timing,
              "fact_lock": lock, "rewritten_sentences": changed, "numbers_changed": c["numbers_changed"],
-             "names_lost": c["names_lost"], "junk_fragments": c["junk_fragments"]})
-        print(f"           ai_prob={res['ai_prob']:.4f}  numbers_changed={c['numbers_changed']}  "
-              f"names_lost={c['names_lost']}  junk={c['junk_fragments']}  (api {api_s}s)")
+             "names_lost": c["names_lost"], "junk_fragments": c["junk_fragments"], **jlog, **spent})
+        print(f"           numbers_changed={c['numbers_changed']}  names_lost={c['names_lost']}  "
+              f"junk={c['junk_fragments']}")
         event("score", sample=name, round=rnd, ai_prob=round(res["ai_prob"], 4), cum_chars=st["chars"],
+              judges=js, usd=round((st.get("claude") or {}).get("usd", 0), 4) if cloud else None,
               rewritten=lock["accepted_first_try"] + lock["accepted_after_retry"],
               kept=lock["kept_original"], changed_share=share, numbers_changed=c["numbers_changed"],
               names_lost=c["names_lost"], junk=c["junk_fragments"])
@@ -1190,6 +1449,11 @@ def run_sample(s, args, key, budget):
             "human_review": "", "output_file": f"outputs/{out_name}",
             "junk_fragments": c["junk_fragments"], "noop_rounds": st["noop_rounds"],
             "notes": "; ".join(st["notes"]),
+            "rewriter": CONFIG["rewriter"],
+            "rewriter_usd": round((st.get("claude") or {}).get("usd", 0), 4) if cloud else "",
+            **{f"{j['id']}_start": (st.get("judges_start") or {}).get(j["id"], "") for j in judges.SPECS},
+            **{f"{j['id']}_final": ((st.get("best") or {}).get("judges") or {}).get(j["id"], "")
+               for j in judges.SPECS},
         }
         _append_row(CSV_PATH, CSV_COLUMNS, row)
         for p in st["stability"]:
@@ -1201,18 +1465,35 @@ def run_sample(s, args, key, budget):
              "device": _M.get("device") if _M else None, "timing_totals": dict(TIMING),
              "fact_lock_totals": dict(FACT_LOCK),
              "seconds_active": row["seconds_active"],
+             "judges_start": st.get("judges_start") or {}, "judges_final": (st.get("best") or {}).get("judges") or {},
+             **({"claude_totals": st.get("claude") or {}} if cloud else {}),
              **{k: c[k] for k in ("numbers_missing", "numbers_added", "names_lost_list", "junk_tokens",
                                   "nonwords", "new_fragments", "new_duplicates")}})
         state_path.unlink(missing_ok=True)
     print(f"  -> passed={row['passed']} (detector {row['detector_pass']}), rounds={st['rounds']}, "
           f"{st['prob_start']:.4f} -> {st['last']['ai_prob']:.4f}, chars={st['chars']:,}, "
           f"stable_now={row['stable_now'] or 'n/a'}, noop attempts={st['noop_rounds']}")
+    j0, j1 = st.get("judges_start") or {}, (st.get("best") or {}).get("judges") or {}
+    if j0 or j1:
+        labels = {j["id"]: j["label"] for j in judges.SPECS}
+        print("     judges (score only, never steer): " + ", ".join(
+            f"{labels[k]} {j0.get(k, float('nan')):.3f} -> {j1.get(k, float('nan')):.3f}"
+            for k in labels if k in j0 or k in j1))
+    if cloud:
+        cs = st.get("claude") or {}
+        print(f"     {rewriter_spec()['label']}: {cs.get('requests', 0)} requests, "
+              f"{cs.get('input_tokens', 0):,} tokens in, {cs.get('output_tokens', 0):,} out, "
+              f"about ${cs.get('usd', 0):.4f} at list price"
+              + (f"; {cs['refusals']} refused" if cs.get("refusals") else "")
+              + (f"; {cs['bad_replies']} replies unusable" if cs.get("bad_replies") else "")
+              + (f"; {cs['fallback_replies']} answered by a fallback model" if cs.get("fallback_replies") else ""))
     event("result", sample=name, passed=row["passed"], detector_pass=row["detector_pass"],
           rounds=st["rounds"], prob_start=row["prob_start"], prob_final=row["prob_final"],
           chars=st["chars"], seconds=row["seconds_active"], numbers_changed=c["numbers_changed"],
           names_lost=c["names_lost"], junk=c["junk_fragments"], stable_now=row["stable_now"],
           noop_attempts=st["noop_rounds"], threshold=th, stop=st.get("stop"),
-          best_round=(st.get("best") or {}).get("round"))
+          best_round=(st.get("best") or {}).get("round"), rewriter=CONFIG["rewriter"],
+          judges_start=j0, judges_final=j1, usd=row["rewriter_usd"] if cloud else None)
     if not clean:
         # counts only: the lists themselves are sample text, kept in the log's final record
         print(f"     content damage: {len(c['numbers_missing'])} numbers missing, "
@@ -1306,6 +1587,17 @@ def mode_summary():
         print(f"{r['sample']:<10}{r['passed']:>7}{r['rounds_used']:>7}{r['prob_start']:>8}"
               f"{r['prob_final']:>8}{pct(th):>6}{r['numbers_changed']:>6}{r['names_lost']:>6}{r['chars_used']:>9}"
               f"{r['seconds_active']:>8}  {held}")
+    if any(r.get("rewriter") for r in rows):
+        print("\nRewriter and judges (judges score each round but never steer; start -> final, "
+              "higher = more AI-like):")
+        print(f"{'sample':<10}{'rewriter':<10}" + "".join(f"{j['label']:<24}" for j in judges.SPECS)
+              + "Claude cost")
+        for r in rows:
+            cells = [f"{r.get(j['id'] + '_start') or '–'} -> {r.get(j['id'] + '_final') or '–'}"
+                     if r.get(j["id"] + "_start") or r.get(j["id"] + "_final") else "–" for j in judges.SPECS]
+            usd = r.get("rewriter_usd")
+            print(f"{r['sample']:<10}{(r.get('rewriter') or 't5'):<10}" + "".join(f"{c:<24}" for c in cells)
+                  + (f"about ${float(usd):.4f}" if usd else ""))
 
 
 TABLE_DIR = RESULTS / "tables"
@@ -1357,25 +1649,35 @@ def render_run(log_path):
         else:
             rnd_label = str(s.get("round"))
         rows.append({"round": rnd_label, "attempt": s.get("attempt"), "ai_prob": p,
+                     "judges": s.get("judges") or {},
                      "class": s.get("classification") or ("human" if p is not None and p < th else "ai"),
                      "what": what, "chars": chars, "cum": cum,
                      "load": s.get("model_load_s"), "gcalls": s.get("generate_calls"),
                      "gen": s.get("generate_s"), "rw": s.get("rewrite_s"), "api": s.get("api_s")})
 
     sample = log_path.stem.rsplit("__", 1)[0]
+    jcols = [(j["id"], j["label"]) for j in config.get("judges") or []]
     lines = [f"# {log_path.stem}", ""]
     if config:
         lines += [f"Rewriter: {config.get('rewriter')} | model {config.get('model')} | device "
                   f"{final.get('device') or config.get('device_requested')} (CUDA {config.get('gpu_cuda')}, "
                   f"MPS {config.get('gpu_mps')}) | batch {config.get('batch_size')} | seed {config.get('seed')} | "
-                  f"round ceiling {config.get('round_ceiling', config.get('max_rounds'))} | stall after {config.get('stall_rounds', '–')} | top-k {config.get('top_k')} | threshold {config.get('threshold')}", ""]
+                  f"round ceiling {config.get('round_ceiling', config.get('max_rounds'))} | stall after {config.get('stall_rounds', '–')} | top-k {config.get('top_k')} | threshold {config.get('threshold')}"]
+        if jcols:
+            lines += [f"Judges (score each round, never steer; higher = more AI-like): "
+                      + ", ".join(f"{lbl} ({j['repo']}@{j['revision'][:7]})" for (_, lbl), j in
+                                  zip(jcols, config["judges"]))]
+        lines += [""]
     else:
         lines += ["Rewriter: texthumanizer 1.1.3 pipeline call on CPU (before the repair; no config record, "
                   "no timing fields)", ""]
-    lines += ["| round | ai_prob | class | what was rewritten | chars | cum. chars | load s | gen calls | gen s | rewrite s | API s |",
-              "|---|---|---|---|---|---|---|---|---|---|---|"]
+    lines += ["| round | ai_prob | class | " + "".join(f"{lbl} | " for _, lbl in jcols)
+              + "what was rewritten | chars | cum. chars | load s | gen calls | gen s | rewrite s | API s |",
+              "|---|---|---|" + "---|" * len(jcols) + "---|---|---|---|---|---|---|---|"]
     for r in rows:
-        lines.append(f"| {r['round']} | {_fmt(r['ai_prob'], '.4f')} | {r['class']} | {r['what']} | "
+        lines.append(f"| {r['round']} | {_fmt(r['ai_prob'], '.4f')} | {r['class']} | "
+                     + "".join(f"{_fmt(r['judges'].get(jid), '.3f')} | " for jid, _ in jcols)
+                     + f"{r['what']} | "
                      f"{r['chars']:,} | {r['cum']:,} | {_fmt(r['load'])} | {_fmt(r['gcalls'])} | "
                      f"{_fmt(r['gen'])} | {_fmt(r['rw'])} | {_fmt(r['api'])} |")
     # content check on the saved output, with the current check rules
@@ -1414,11 +1716,16 @@ def render_run(log_path):
     labels = [r["round"] if r["round"] != "stability" else "stab" for _, r in pts]
     xs = list(range(len(pts)))
     fig, (a1, a2) = plt.subplots(2, 1, figsize=(8, 6.5), sharex=True)
-    a1.plot(xs, [r["ai_prob"] for _, r in pts], marker="o", color="#2f5d8a")
+    a1.plot(xs, [r["ai_prob"] for _, r in pts], marker="o", color="#2f5d8a", label="Sapling (steers)")
+    for (jid, lbl), colour in zip(jcols, ("#c9822b", "#7a5aa6", "#4d7c4a")):
+        ys = [r["judges"].get(jid, float("nan")) for _, r in pts]
+        a1.plot(xs, ys, marker=".", linestyle="--", color=colour, label=f"{lbl} (judge)")
+    if jcols:
+        a1.legend(fontsize=7, loc="best")
     a1.axhline(th, color="#b0413e", linestyle="--", linewidth=1)
     a1.text(xs[-1], th + 0.015, f"human below {pct(th)}", color="#b0413e", ha="right", fontsize=8)
     a1.set_ylim(0, 1.02)
-    a1.set_ylabel("Sapling ai_prob")
+    a1.set_ylabel("AI score" if jcols else "Sapling ai_prob")
     a1.set_title(f"{log_path.stem}: score by round")
     a2.plot(xs, [r["cum"] for _, r in pts], marker="o", color="#4d7c4a")
     a2.set_ylabel("cumulative chars charged")
@@ -1666,6 +1973,14 @@ def main():
                     help=(f"the pass line: a round passes when its AI score is below it (default "
                           f"{pct(DEFAULT_THRESHOLD)}, {pct(MIN_THRESHOLD)}-{pct(MAX_THRESHOLD)}; give 30% or 0.3). "
                           f"Re-checks and the summary judge each run by the line it ran with").replace("%", "%%"))
+    ap.add_argument("--rewriter", default="t5", choices=list(REWRITERS),
+                    help="who rewrites: t5 = the paraphraser on this computer (default); opus, sonnet or "
+                         "haiku = Claude Opus 5.5, Sonnet 5.5 or Haiku 5.5 in Anthropic's cloud (the sentences "
+                         "being rewritten are sent to Anthropic; needs an Anthropic key, added with ./setup.sh)")
+    ap.add_argument("--no-judges", dest="judges", action="store_false",
+                    help="don't score rounds with the free local judges (judges.py)")
+    ap.add_argument("--check-claude", action="store_true",
+                    help="check the Anthropic key and which Claude rewriters it can use (free: no text sent)")
     ap.add_argument("--seed", type=int, default=0, help="T5 sampling seed (reproducibility)")
     ap.add_argument("--device", default="auto", choices=["auto", "mps", "cuda", "cpu"],
                     help="where T5 runs (auto = CUDA, else Apple GPU/MPS, else CPU)")
@@ -1699,6 +2014,8 @@ def main():
     if args.note:
         take_run_lock()
         return set_note(*args.note)
+    if args.check_claude:
+        return check_claude()
     plain = not (args.add or args.only or args.recheck or args.status or args.estimate)
     runs = not (args.status or args.estimate)
     if runs:
@@ -1749,11 +2066,21 @@ def main():
     budget = Budget(p.get("remaining_day"), p.get("remaining_month"), args.char_budget)
     if not args.recheck:
         configure(device=args.device, seed=args.seed, batch_size=args.batch_size,
-                     fact_retries=args.fact_retries)
-        gi = gpu_info()
-        print(f"Rewriter: {REWRITER_ID}\n  device {args.device} (CUDA available: {gi['cuda']}, "
-              f"Apple GPU/MPS available: {gi['mps']}), batch size {args.batch_size}, seed {args.seed}, "
-              f"fact retries {args.fact_retries}")
+                  fact_retries=args.fact_retries, rewriter=args.rewriter)
+        spec = rewriter_spec()
+        if spec["cloud"]:
+            if not claude_key():
+                sys.exit(f"The {spec['label']} rewriter needs an Anthropic key. Run ./setup.sh --anthropic-key "
+                         f"in Terminal (it's typed at a hidden prompt and saved only in .env).")
+            print(f"Rewriter: {rewriter_id()}\n  the sentences being rewritten are sent to Anthropic with "
+                  f"this bench's own key; fact retries {args.fact_retries}")
+        else:
+            gi = gpu_info()
+            print(f"Rewriter: {REWRITER_ID}\n  device {args.device} (CUDA available: {gi['cuda']}, "
+                  f"Apple GPU/MPS available: {gi['mps']}), batch size {args.batch_size}, seed {args.seed}, "
+                  f"fact retries {args.fact_retries}")
+        print("Judges: " + (", ".join(j["label"] for j in judges.SPECS) + " (free, on this computer; "
+                            "they score, Sapling steers)" if args.judges else "off (--no-judges)"))
     print(f"Spendable this run: {budget.available():,} chars\n" if budget.available() is not None
           else "Spendable this run: no cap reported\n")
 
