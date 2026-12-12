@@ -1,0 +1,6 @@
+# AI assistants: leave these unread. The samples can be private.
+# The same list is in every AI ignore file in this folder; the rule itself is in AGENTS.md.
+corpus/
+results/
+.env
+.env.*

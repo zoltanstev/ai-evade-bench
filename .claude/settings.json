@@ -1,13 +1,12 @@
 {
   "permissions": {
     "deny": [
-      "Read(/corpus/*.txt)",
-      "Read(/results/outputs/**)",
-      "Read(/results/logs/**)",
-      "Read(/results/state/**)",
-      "Read(/results/tables/**)",
-      "Edit(/corpus/*.txt)",
-      "Edit(/results/outputs/**)"
+      "Read(/corpus/**)",
+      "Read(/results/**)",
+      "Read(/.env)",
+      "Edit(/corpus/**)",
+      "Edit(/results/**)",
+      "Edit(/.env)"
     ]
   }
 }

@@ -6,6 +6,16 @@ set -euo pipefail
 cd "$(dirname "$0")"
 chmod +x run.sh setup.sh mac/install.sh mac/uninstall.sh "Open Waterline.command" 2>/dev/null || true   # a ZIP download can drop these
 
+ASK=1   # ask for the key and offer the Mac app; off with --no-prompts or without a terminal
+case "${1:-}" in
+  "") ;;
+  --no-prompts) ASK=0 ;;
+  *) echo "Usage: ./setup.sh [--no-prompts]"
+     echo "  --no-prompts  install everything but skip the key and the app question (for AI assistants)"
+     exit 2 ;;
+esac
+[ -t 0 ] || ASK=0
+
 PY="${PYTHON:-python3}"
 step() { printf '\n== %s\n' "$*"; }
 
@@ -38,8 +48,8 @@ mkdir -p corpus results
 step "Sapling API key"
 if grep -q '^SAPLING_API_KEY=.' .env 2>/dev/null; then
   echo "Found one in .env."
-elif [ ! -t 0 ]; then
-  echo "No key yet. Run ./setup.sh in Terminal to enter it."
+elif [ "$ASK" = 0 ]; then
+  echo "No key yet. Run ./setup.sh yourself in Terminal to enter it."
 else
   echo "Paste your Sapling API key and press Enter. It won't show as you type, and it's saved"
   echo "only in .env in this folder, readable by your user alone. (Leave it empty to skip.)"
@@ -57,7 +67,7 @@ if grep -q '^SAPLING_API_KEY=.' .env 2>/dev/null; then
   ./run.sh --status || echo "The key check didn't pass; see the message above."
 fi
 
-if [ "$(uname)" = "Darwin" ] && [ -t 0 ]; then
+if [ "$(uname)" = "Darwin" ] && [ "$ASK" = 1 ]; then
   step "Waterline for Mac (optional)"
   echo "Installs the Waterline app in Applications and lets the page start on its own when you open it."
   read -r -p "Install it now? [y/N] " a

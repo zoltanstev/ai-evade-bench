@@ -10,7 +10,7 @@ You give it a piece of AI-written text. It rewrites the text in rounds with a pa
 - **what broke**: numbers changed, names lost, junk inserted (a pass that damages facts doesn't count)
 - **whether it holds**: the passing text is scored again right away and on later days
 
-It comes with **Waterline**, a local web page and Mac app: paste a sample, press Run, and watch the score fall round by round. It runs on your own computer, from the terminal, the page or the app; only the scoring goes out, to Sapling. No AI assistant is needed to use it.
+It comes with **Waterline**, a local web page and Mac app: paste a sample, press Run, and watch the score fall round by round. It runs on your own computer, from the terminal, the page or the app; only the scoring goes out, to Sapling. No AI assistant is needed, though you can use one (see [Setup](#setup)).
 
 ## Example
 
@@ -49,8 +49,15 @@ The full method, every setting and every recorded field are in [docs/METHOD.md](
 
 ## Setup
 
+There are two ways to set it up: **on your own** in Terminal, with no AI involved, or **with an AI coding assistant** that runs the steps for you. Both end the same way, with the bench ready to use from the app, the page or the terminal.
+
+Either way, first:
+
 1. **Install Python** 3.10 or newer, from [python.org](https://www.python.org/downloads/) or with `brew install python`.
 2. **Get a Sapling API key:** sign up at [sapling.ai](https://sapling.ai) and copy the API key from your account.
+
+### Option A: on your own (no AI)
+
 3. **Get the code:** run `git clone https://github.com/zoltanstev/ai-evade-bench.git`, or click the green **Code** button on GitHub, choose **Download ZIP** and unzip it.
 4. **Run the setup** in Terminal, inside that folder (it's called `ai-evade-bench-main` if you downloaded the ZIP):
 
@@ -61,6 +68,16 @@ The full method, every setting and every recorded field are in [docs/METHOD.md](
 
    It creates a Python environment in `venv/`, installs the libraries and downloads the model (a few minutes the first time). It then asks for your Sapling key at a hidden prompt, saves it to `.env` (readable only by you) and checks it with a free status call. On a Mac, it offers to install the Waterline app. If Terminal says "permission denied", run `bash setup.sh` instead.
 5. **Run a sample:** open the Waterline app (or run `./run.sh ui`), paste a text, and press **Run the bench**.
+
+### Option B: with an AI assistant
+
+Any coding assistant that can run terminal commands works, such as Claude Code, Codex, Cursor or Gemini CLI.
+
+3. **Ask it to set up the bench**, for example: *"Clone https://github.com/zoltanstev/ai-evade-bench and run ./setup.sh --no-prompts in it."* It installs everything except your key.
+4. **Enter your key yourself:** open Terminal in the bench folder and run `./setup.sh`. It finishes quickly, since the rest is done, and asks for the key at a hidden prompt. On a Mac it also offers to install the Waterline app. Don't paste the key into the chat, where it stays in the conversation history.
+5. **Open the assistant in the bench folder** (start a new chat there), so it picks up the folder's rules, and ask it to run samples, for example: *"Add ~/Downloads/essay.txt to the bench and run it"* or *"Show the bench summary."* In Claude Code, the `/bench` command does the same: `/bench add FILE`, `/bench status`, `/bench ui` and so on.
+
+The assistant works through the bench's commands, which print only scores and counts, and the folder tells it to keep out of your text (see [Privacy](#privacy)).
 
 ## Use it
 
@@ -94,13 +111,6 @@ On a Mac, run `mac/install.sh` once to get the **Waterline app** in Applications
 
 Useful options include `--max-rounds N` (3 to 20), `--top-k`, `--threshold` and `--char-budget`. `./run.sh --help` lists them all. Ctrl+C stops at the next safe point; running the same command again resumes from where it stopped.
 
-### With an AI assistant (optional)
-
-You can also have an AI coding assistant do the steps for you: ask it to clone this repo, run `./setup.sh`, and then add and run your samples. Two things to know:
-
-- **Enter your Sapling key yourself.** Don't paste it into the chat, where it stays in the conversation history. When an assistant runs the setup, setup skips the key; run `./setup.sh` once yourself in Terminal and type the key at its hidden prompt.
-- **The read block works in Claude Code only.** Opened in this folder, [Claude Code](https://claude.com/claude-code) gets a `/bench` chat command (`/bench add FILE`, `/bench status`, `/bench ui`, and so on) that runs the commands above and reports only numbers, and `.claude/settings.json` stops it from reading your samples. Other assistants don't read that file, so they could open the text in `corpus/` and `results/`.
-
 ## How it uses the Sapling API
 
 - **Endpoints:** `POST /api/v1/aidetect` scores text with per-sentence scores, and `/api/v1/account/status` reads your allowance. Status calls aren't billed.
@@ -127,7 +137,17 @@ Everything is written to `results/`, which git ignores:
 
 Samples can be private, so the bench keeps their text off the screen. The terminal, the page and the chat command show only scores and counts. The text stays in `corpus/` and `results/` on your computer, and the only place it's sent is Sapling, for scoring. The page answers only on 127.0.0.1 and refuses requests from other websites. `.gitignore` keeps `corpus/`, `results/` and `.env` out of git.
 
-**Claude Code is blocked from the text too.** [`.claude/settings.json`](.claude/settings.json) stops Claude Code from reading or editing the samples and everything the bench writes about them (`corpus/`, `results/outputs/`, `results/logs/`, `results/state/` and `results/tables/`), in every permission mode. The `/bench` command reports numbers only. Other AI assistants don't read that file. To protect a sample saved somewhere else before you add it, such as your Downloads folder, add a line like `"Read(~/Downloads/my-sample.txt)"` to the deny list in `.claude/settings.local.json`, which git ignores.
+**AI assistants are kept out of the text too.** The folder tells AI coding assistants to leave `corpus/` (the samples), `results/` (everything the bench writes about them) and `.env` (your key) unread, and blocks the ones that a file can block:
+
+| Assistant | What keeps it out |
+|---|---|
+| Claude Code | [`.claude/settings.json`](.claude/settings.json) blocks reading and editing them, in every permission mode |
+| Cursor, Windsurf, Gemini CLI, Gemini Code Assist, JetBrains AI, Aider, Cline, Roo Code, Augment | each tool's own ignore file: `.cursorignore`, `.codeiumignore`, `.geminiignore`, `.aiexclude`, `.aiignore`, `.aiderignore`, `.clineignore`, `.rooignore`, `.augmentignore` |
+| Codex, GitHub Copilot and the rest | [`AGENTS.md`](AGENTS.md), the rule file every assistant gets (`CLAUDE.md`, `GEMINI.md` and `.github/copilot-instructions.md` point to it). For these tools it's an instruction, not a lock. |
+
+No file can force every AI tool. An assistant you let run terminal commands could still open a file, and some ignore files (Cursor's, for one) don't cover the terminal. For text that must never reach an AI company, set it up and run it yourself (Option A) and don't open the folder in an assistant.
+
+To protect a sample saved somewhere else before you add it, such as your Downloads folder: in Claude Code, add a line like `"Read(~/Downloads/my-sample.txt)"` to the deny list in `.claude/settings.local.json`, which git ignores. Other assistants are told to pass the file to `./run.sh add` without opening it.
 
 ## Project layout
 
@@ -140,6 +160,8 @@ run.sh          starts bench.py (or the page, with `ui`) using the project's Pyt
 setup.sh        one-time setup
 docs/METHOD.md  the full method
 examples/       the example above
+AGENTS.md       the rules for AI assistants
+.*ignore        one ignore file per AI tool, plus .aiexclude: they keep it out of the text
 ```
 
 ## Limits

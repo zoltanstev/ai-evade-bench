@@ -83,7 +83,7 @@ Samples can be private, so the tool keeps their text off the screen:
 
 - **Nothing printed contains sample text.** Runs, tables, `--summary`, `--estimate` and `--status` show scores, counts and status only. When a run damages content, the screen says how many numbers, names and junk items were affected; which ones is recorded only in the run log's `final` record. Saved tables follow the same rule.
 - **Where the text lives:** `corpus/*.txt` (originals), `results/outputs/` (final texts), `results/logs/` (every rewritten sentence, before and after, and the damage lists) and `results/state/` (checkpoints during a run). All of it stays on your computer, and `.gitignore` keeps it out of git.
-- **For Claude Code users:** `.claude/settings.json` denies Claude's file reads of those places and edits of the samples and outputs, in every permission mode. It is a strong guard, not an absolute one: a shell command could still read a file, so it relies on the assistant also keeping to the rule.
+- **AI assistants:** the folder tells AI coding assistants to leave `corpus/`, `results/` and `.env` unread. Claude Code is blocked by `.claude/settings.json` in every permission mode. Cursor, Windsurf, Gemini CLI, Gemini Code Assist, JetBrains AI, Aider, Cline, Roo Code and Augment are blocked by their own ignore files (`.cursorignore`, `.codeiumignore`, `.geminiignore`, `.aiexclude`, `.aiignore`, `.aiderignore`, `.clineignore`, `.rooignore`, `.augmentignore`, all with the same list). Codex, GitHub Copilot and the rest get the rule as an instruction in `AGENTS.md`, which `CLAUDE.md`, `GEMINI.md` and `.github/copilot-instructions.md` point to. These are strong guards, not absolute ones: an assistant allowed to run shell commands could still read a file, so they rely on it keeping to the rule. For text that must never reach an AI service, run the bench without an assistant.
 
 ## Normal-writing verdict
 
@@ -101,7 +101,7 @@ Sapling's documented free trial is 50,000 characters a day and 250,000 a month; 
 
 ## Running it
 
-`./setup.sh` sets everything up (see the README). To enter or change the key by hand, without it appearing on a command line or in shell history:
+`./setup.sh` sets everything up (see the README); an AI assistant runs `./setup.sh --no-prompts`, which skips the key and the Mac app question. To enter or change the key by hand, without it appearing on a command line or in shell history:
 
 ```bash
 umask 077
@@ -152,4 +152,4 @@ Privacy: the page sends sample text in and never shows it back. Everything it di
 
 ## Claude Code (optional)
 
-In Claude Code, opened in this folder, `/bench` runs the same commands from the chat: `/bench`, `/bench add ~/Downloads/S3.txt model=... prompt=...`, `/bench S3`, `/bench status`, `/bench summary`, `/bench table S3`, `/bench ui`. The skill is `.claude/skills/bench/SKILL.md`; it reports the numbers and leaves the sample text unread. Nothing else in the bench needs it.
+In Claude Code, opened in this folder, `/bench` runs the same commands from the chat: `/bench`, `/bench add ~/Downloads/S3.txt model=... prompt=...`, `/bench S3`, `/bench status`, `/bench summary`, `/bench table S3`, `/bench ui`. The skill is `.claude/skills/bench/SKILL.md`; it reports the numbers and leaves the sample text unread. Nothing else in the bench needs it. Other assistants run the same `./run.sh` commands, following `AGENTS.md`.

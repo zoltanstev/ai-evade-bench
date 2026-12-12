@@ -30,7 +30,7 @@ Turn the user's short command into one `./run.sh` call in this folder (the AI Ev
 
 ## Sample text stays private
 
-Work on samples only through `./run.sh`, whose output is scores, counts and status. Sample text lives in `corpus/*.txt`, `results/outputs/`, `results/logs/`, `results/state/` and `results/tables/`; leave those unread (`.claude/settings.json` denies them). For a provenance field the user didn't give, the answer is "not kept", never a guess from the text.
+Work on samples only through `./run.sh`, whose output is scores, counts and status. Sample text lives in `corpus/` and `results/`; leave those and `.env` unread (`.claude/settings.json` denies them, and `AGENTS.md` gives every assistant the same rule). For a provenance field the user didn't give, the answer is "not kept", never a guess from the text.
 
 ## Report
 
