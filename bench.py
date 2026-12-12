@@ -9,8 +9,9 @@ Procedure per sample (see docs/METHOD.md):
   round 1   whole-document rewrite, re-score
   round 2+  rewrite the top-k highest-probability sentences, re-score
             (whole-document rewrite again if sentence scores are unavailable)
-  stop      when ai_prob < --threshold (the pass line, 50% by default, 10% to 50%),
-            or after --max-rounds
+  stop      when ai_prob < --threshold (the pass line, 50% by default, 10% to 50%), after
+            5 rounds in a row without a new lowest score, or at the 50-round ceiling.
+            A run that doesn't reach the line keeps its lowest-scoring version.
   stability re-score the final text --stability-repeats times (only if it passed)
 
 Rewrites go through the fact lock (rewriter section): any rewritten sentence that changes a
@@ -69,6 +70,8 @@ STATUS_URL = f"{API}/account/status"
 
 MAX_SLEEP = 300            # sleep-and-retry for waits up to 5 min; longer waits stop the run
 COST_MARGIN = 1.05         # rewrites usually lengthen text a little
+ROUND_CEILING = 50         # the most rounds a run can take: a cap on spending, not a setting
+STALL_ROUNDS = 5           # this many rounds in a row without a new lowest score stops a run
 DOC_TRIAL_DAILY = 50_000   # documented free-trial defaults, used ONLY by --estimate
 DOC_TRIAL_MONTHLY = 250_000
 
@@ -936,7 +939,7 @@ def done_samples():
 
 # ---------------------------------------------------------------- one sample
 
-SETTING_KEYS = ("max_rounds", "top_k", "threshold", "stability_repeats", "fact_retries")
+SETTING_KEYS = ("top_k", "threshold", "stability_repeats", "fact_retries")
 
 
 def saved_settings(name):
@@ -944,9 +947,10 @@ def saved_settings(name):
     A resumed run keeps them, so the pass rule never changes partway through a run."""
     path = STATE_DIR / f"{name}.json"
     try:
-        return json.loads(path.read_text()).get("settings") or {}
+        saved = json.loads(path.read_text()).get("settings") or {}
     except (OSError, ValueError):
         return {}
+    return {k: v for k, v in saved.items() if k in SETTING_KEYS}   # (older runs also saved max_rounds)
 
 
 def run_sample(s, args, key, budget):
@@ -966,7 +970,7 @@ def run_sample(s, args, key, budget):
     if st:
         print(f"  resuming from checkpoint (round {st['rounds']}, phase {st['phase']})")
         run_id = st["run_id"]
-        saved = st.get("settings") or {}
+        saved = {k: v for k, v in (st.get("settings") or {}).items() if k in SETTING_KEYS}
         if any(getattr(args, k) != v for k, v in saved.items()):
             args = argparse.Namespace(**{**vars(args), **saved})
             print("  keeping the settings it started with: "
@@ -1008,12 +1012,13 @@ def run_sample(s, args, key, budget):
     st.setdefault("noop_streak", 0)
     st.setdefault("attempts", st["rounds"])
     st.setdefault("notes", [])
+    st.setdefault("best", None)   # the lowest-scoring version so far: round, rounds since, text, score
     if st["phase"] == "start":
         gi = gpu_info()
         log({"round": "config", "rewriter": REWRITER_ID, "model": MODEL,
              "device_requested": CONFIG["device"], "batch_size": CONFIG["batch_size"],
              "seed": CONFIG["seed"], "gpu_cuda": gi["cuda"], "gpu_mps": gi["mps"],
-             "torch": gi["torch"], "max_rounds": args.max_rounds, "top_k": args.top_k,
+             "torch": gi["torch"], "round_ceiling": ROUND_CEILING, "stall_rounds": STALL_ROUNDS, "top_k": args.top_k,
              "threshold": th, "stability_repeats": args.stability_repeats,
              "fact_lock": lock_config(),
              "corpus_sha256": hashlib.sha256(s["text"].encode("utf-8")).hexdigest()})
@@ -1050,9 +1055,13 @@ def run_sample(s, args, key, budget):
              "sentence_scores": len(res["sentences"]), "detector_version": res["version"]})
         print(f"  round 0: ai_prob={res['ai_prob']:.4f}  (api {api_s}s)")
         event("score", sample=name, round=0, ai_prob=round(res["ai_prob"], 4), cum_chars=st["chars"])
+        st["best"] = {"round": 0, "since": 0, "text": st["text"], "res": res}
         checkpoint()
+    if st["best"] is None and st["last"]:   # a run stopped before this rule existed
+        st["best"] = {"round": st["rounds"], "since": 0, "text": st["text"], "res": st["last"]}
 
-    while st["phase"] == "loop" and st["last"]["ai_prob"] >= th and st["rounds"] < args.max_rounds:
+    while (st["phase"] == "loop" and st["last"]["ai_prob"] >= th and st["rounds"] < ROUND_CEILING
+           and st["best"]["since"] < STALL_ROUNDS):
         check_stop()
         rnd = st["rounds"] + 1
         st["attempts"] += 1
@@ -1101,6 +1110,10 @@ def run_sample(s, args, key, budget):
         res, api_s = timed_score(new_text)   # may raise StopRun: the rewrite is redone on resume
         st.update(text=new_text, last=res, rounds=rnd, chars=st["chars"] + res["chars"],
                   version=res["version"] or st["version"])
+        if res["ai_prob"] < st["best"]["res"]["ai_prob"]:
+            st["best"] = {"round": rnd, "since": 0, "text": new_text, "res": res}
+        else:
+            st["best"]["since"] += 1
         c = corruption(s["text"], new_text)
         log({"round": rnd, "attempt": st["attempts"], "action": action, "rewriter_noop": False,
              "word_change_share": share, "ai_prob": round(res["ai_prob"], 4),
@@ -1117,6 +1130,25 @@ def run_sample(s, args, key, budget):
         checkpoint()
 
     if st["phase"] == "loop":
+        b = st["best"]
+        if st["last"]["ai_prob"] < th:
+            st["stop"] = "line"
+        else:
+            if st["noop_streak"] >= 3:
+                st["stop"] = "noop"
+            elif b["since"] >= STALL_ROUNDS:
+                st["stop"] = "stalled"
+                st["notes"].append(f"stopped: {STALL_ROUNDS} rounds in a row without a new lowest score")
+                print(f"  {STALL_ROUNDS} rounds in a row without a new lowest score; stopping this sample")
+            else:
+                st["stop"] = "ceiling"
+                st["notes"].append(f"stopped: reached the {ROUND_CEILING}-round ceiling")
+                print(f"  reached the {ROUND_CEILING}-round ceiling; stopping this sample")
+            if b["round"] != st["rounds"]:
+                which = "the original" if b["round"] == 0 else f"round {b['round']}"
+                st["notes"].append(f"final text is {which}, the lowest score ({b['res']['ai_prob']:.4f})")
+                print(f"  keeping the lowest-scoring version: {which} (ai_prob={b['res']['ai_prob']:.4f})")
+            st["text"], st["last"] = b["text"], b["res"]
         st["phase"] = "stability"
         checkpoint()
 
@@ -1179,7 +1211,8 @@ def run_sample(s, args, key, budget):
           rounds=st["rounds"], prob_start=row["prob_start"], prob_final=row["prob_final"],
           chars=st["chars"], seconds=row["seconds_active"], numbers_changed=c["numbers_changed"],
           names_lost=c["names_lost"], junk=c["junk_fragments"], stable_now=row["stable_now"],
-          noop_attempts=st["noop_rounds"], threshold=th)
+          noop_attempts=st["noop_rounds"], threshold=th, stop=st.get("stop"),
+          best_round=(st.get("best") or {}).get("round"))
     if not clean:
         # counts only: the lists themselves are sample text, kept in the log's final record
         print(f"     content damage: {len(c['numbers_missing'])} numbers missing, "
@@ -1193,11 +1226,12 @@ def run_sample(s, args, key, budget):
 # ---------------------------------------------------------------- modes
 
 def mode_estimate(samples, args):
-    per = 1 + args.max_rounds + args.stability_repeats
-    print(f"Estimate (no API calls). Worst case per sample = {per} scorings "
-          f"(1 original + {args.max_rounds} rounds + {args.stability_repeats} stability), "
-          f"x{COST_MARGIN} for rewrite growth.\n")
-    print(f"{'sample':<12}{'words':>7}{'chars':>9}{'worst':>10}  provenance")
+    per = 1 + ROUND_CEILING + args.stability_repeats
+    print(f"Estimate (no API calls). Each round scores the text once. A run stops at the pass line, after "
+          f"{STALL_ROUNDS} rounds in a row without a new lowest score, or at {ROUND_CEILING} rounds, so the "
+          f"worst case per sample is {per} scorings (1 original + {ROUND_CEILING} rounds + "
+          f"{args.stability_repeats} stability), x{COST_MARGIN} for rewrite growth. Most runs stop far sooner.\n")
+    print(f"{'sample':<12}{'words':>7}{'chars':>9}{'per round':>11}{'worst':>11}  provenance")
     done = done_samples()
     total = 0
     for s in samples:
@@ -1208,7 +1242,8 @@ def mode_estimate(samples, args):
                 else " (already in results.csv, will be skipped)" if s["name"] in done else "")
         if paused or s["name"] not in done:
             total += worst
-        print(f"{s['name']:<12}{len(s['text'].split()):>7}{chars:>9,}{worst:>10,}  {s['provenance']}{skip}")
+        print(f"{s['name']:<12}{len(s['text'].split()):>7}{chars:>9,}{int(chars * COST_MARGIN):>11,}{worst:>11,}"
+              f"  {s['provenance']}{skip}")
     print(f"\nTotal worst case for samples still to run: {total:,} chars")
     print(f"Against the documented free trial ({DOC_TRIAL_DAILY:,}/day, {DOC_TRIAL_MONTHLY:,}/month): "
           f"about {max(1, -(-total // DOC_TRIAL_DAILY))} day(s); "
@@ -1333,7 +1368,7 @@ def render_run(log_path):
         lines += [f"Rewriter: {config.get('rewriter')} | model {config.get('model')} | device "
                   f"{final.get('device') or config.get('device_requested')} (CUDA {config.get('gpu_cuda')}, "
                   f"MPS {config.get('gpu_mps')}) | batch {config.get('batch_size')} | seed {config.get('seed')} | "
-                  f"max rounds {config.get('max_rounds')} | top-k {config.get('top_k')} | threshold {config.get('threshold')}", ""]
+                  f"round ceiling {config.get('round_ceiling', config.get('max_rounds'))} | stall after {config.get('stall_rounds', '–')} | top-k {config.get('top_k')} | threshold {config.get('threshold')}", ""]
     else:
         lines += ["Rewriter: texthumanizer 1.1.3 pipeline call on CPU (before the repair; no config record, "
                   "no timing fields)", ""]
@@ -1589,19 +1624,6 @@ def load_env():
             os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
 
-DEFAULT_ROUNDS, MIN_ROUNDS, MAX_ROUNDS = 10, 3, 20   # --max-rounds: default, lowest, highest
-
-
-def rounds_arg(v):
-    try:
-        n = int(v)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"rounds must be a whole number, not {v!r}")
-    if not MIN_ROUNDS <= n <= MAX_ROUNDS:
-        raise argparse.ArgumentTypeError(f"rounds must be between {MIN_ROUNDS} and {MAX_ROUNDS} (got {n})")
-    return n
-
-
 DEFAULT_THRESHOLD, MIN_THRESHOLD, MAX_THRESHOLD = 0.5, 0.1, 0.5   # --threshold, the pass line
 
 
@@ -1621,6 +1643,12 @@ def threshold_arg(v):
     return x
 
 
+def no_rounds_arg(v):
+    raise argparse.ArgumentTypeError(
+        f"there is no round setting: a run stops at the pass line (--threshold), after {STALL_ROUNDS} rounds "
+        f"in a row without a new lowest score, or at {ROUND_CEILING} rounds")
+
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "add":      # `./run.sh add FILE ...` = --add FILE
         sys.argv[1] = "--add"
@@ -1629,9 +1657,7 @@ def main():
     ap.add_argument("--status", action="store_true", help="show your key's real quota and exit")
     ap.add_argument("--summary", action="store_true", help="print results + pass durations; no API calls")
     ap.add_argument("--recheck", action="store_true", help="re-score passed outputs (stability over time)")
-    ap.add_argument("--max-rounds", type=rounds_arg, default=DEFAULT_ROUNDS,
-                    help=f"most rewrite rounds per sample (default {DEFAULT_ROUNDS}, {MIN_ROUNDS}-{MAX_ROUNDS}; "
-                         f"a sample stops as soon as it passes)")
+    ap.add_argument("--max-rounds", type=no_rounds_arg, help=argparse.SUPPRESS)   # gone: explains why
     ap.add_argument("--char-budget", type=int, default=None, help="max chars this run may spend")
     ap.add_argument("--only", nargs="+", metavar="SAMPLE", help="sample name(s), e.g. S1")
     ap.add_argument("--stability-repeats", type=int, default=2, help="re-scores right after a pass")
@@ -1735,7 +1761,6 @@ def main():
         if args.recheck:
             return mode_recheck(args, key, budget)
         done = done_samples()
-        per = 1 + args.max_rounds + args.stability_repeats
         for s in samples:
             check_stop()
             name = s["name"]
@@ -1749,20 +1774,22 @@ def main():
                 event("skip", sample=name, reason="already run")
                 continue
             resuming = (STATE_DIR / f"{name}.json").exists()
-            worst = int(len(s["text"]) * per * COST_MARGIN)
+            # enough for the original and STALL_ROUNDS rounds, the shortest run that doesn't pass;
+            # a run that outlasts the allowance stops cleanly and picks up again later
+            need = int(len(s["text"]) * (1 + STALL_ROUNDS) * COST_MARGIN)
             avail = budget.available()
-            if not resuming and avail is not None and worst > avail:
-                print(f"[{name}] needs up to ~{worst:,} chars, only {avail:,} left. "
-                      f"Stopping before starting it.")
-                event("stopped", reason=f"{name} needs up to ~{worst:,} characters, only {avail:,} left",
-                      spent=budget.spent)
+            if not resuming and avail is not None and need > avail:
+                print(f"[{name}] needs at least ~{need:,} chars to get going (the original and "
+                      f"{STALL_ROUNDS} rounds), only {avail:,} left. Stopping before starting it.")
+                event("stopped", reason=f"{name} needs at least ~{need:,} characters to get going, "
+                      f"only {avail:,} left", spent=budget.spent)
                 break
             if s["provenance"] != "yes":
                 print(f"[{name}] provenance {s['provenance']} (running; recorded in CSV)")
             print(f"[{name}] {len(s['text'].split())} words, {len(s['text']):,} chars")
             eff = {**{k: getattr(args, k) for k in SETTING_KEYS}, **(saved_settings(name) if resuming else {})}
             event("sample", sample=name, words=len(s["text"].split()), chars=len(s["text"]),
-                  max_rounds=eff["max_rounds"], threshold=eff["threshold"], resuming=resuming)
+                  max_rounds=ROUND_CEILING, threshold=eff["threshold"], resuming=resuming)
             log_path = run_sample(s, args, key, budget)
             if log_path is None:
                 continue

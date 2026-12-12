@@ -23,7 +23,7 @@ Run `./setup.sh --no-prompts`. It installs everything and skips the Sapling key 
 The commands are in README.md under "The command line", and in `./run.sh --help`.
 
 - Scoring spends the person's Sapling characters. `./run.sh --status`, `--estimate`, `--summary` and `--table` are free. `./run.sh`, `./run.sh add FILE` (it runs the sample unless you pass `--no-run`), `--only` and `--recheck` score text: run them when the person asks for a run, and ask first when the run is your own idea.
-- A sample can take several minutes: allow up to 10 minutes per command.
+- A sample can run up to 50 rounds and take several minutes: allow up to 10 minutes per command. If a command is cut off, running it again picks up from the last saved round.
 - `STOPPED CLEANLY`: pass on the reason. Running the same command again continues from where it stopped.
 - `Another bench run is in progress`: a run from the page or the terminal holds the lock. Say so and wait for the person instead of retrying.
 - `./run.sh ui` opens Waterline, the local page, at http://127.0.0.1:8800. It keeps running until stopped, unless the Mac app is installed (`mac/install.sh`), in which case macOS starts it on demand and the command returns at once.

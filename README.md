@@ -30,7 +30,7 @@ It passed in 2 rounds and 20.5 seconds, for 4,469 characters, with no numbers ch
 1. **Score** the original with Sapling, sentence by sentence.
 2. **Round 1:** paraphrase the whole text with a T5 model ([`humarin/chatgpt_paraphraser_on_T5_base`](https://huggingface.co/humarin/chatgpt_paraphraser_on_T5_base), the one [texthumanizer](https://pypi.org/project/texthumanizer/) uses) and score it again.
 3. **Rounds 2 and on:** paraphrase only the 3 sentences Sapling rated most AI-like, put them back, score again.
-4. **Stop** when the AI score drops below the pass line (50% by default; you can pick 10% to 50%), or after the round limit (10 by default, 3 to 20).
+4. **Stop** when the AI score drops below the pass line (50% by default; you can pick 10% to 50%). A text that doesn't get there stops after 5 rounds in a row without a new lowest score, or at 50 rounds at most, and keeps its lowest-scoring version.
 5. **Check** a pass by scoring the same text twice more, and again on later days with `--recheck`.
 
 Every rewritten sentence goes through a **fact lock**. It's refused if it changes a number (written-out numbers included), drops or invents a name, or adds nonsense words or fragments. A refused sentence is generated again up to 2 more times and otherwise kept as it was. The paraphraser can change the wording but not the facts. The same rules measure the damage, so a result only counts as passed when the detector says human and nothing was damaged.
@@ -87,7 +87,7 @@ The assistant works through the bench's commands, which print only scores and co
 ./run.sh ui
 ```
 
-This opens http://127.0.0.1:8800. Paste text or drop a `.txt` or `.md` file, pick the number of rounds and the pass line, and press **Run the bench**. The page shows:
+This opens http://127.0.0.1:8800. Paste text or drop a `.txt` or `.md` file, pick the pass line, and press **Run the bench**. The page shows:
 
 - a live chart of each round's score, with Stop and Resume
 - one button for each command below
@@ -104,17 +104,17 @@ On a Mac, run `mac/install.sh` once to get the **Waterline app** in Applications
 | `./run.sh` | Run every new sample, then the re-checks that are due, then print a summary |
 | `./run.sh --only S3` | Run one sample (`--rerun` runs it again) |
 | `./run.sh --status` | Show your Sapling allowance (free) |
-| `./run.sh --estimate` | Show the worst-case character cost of each sample (no API calls) |
+| `./run.sh --estimate` | Show each sample's character cost per round, and the worst case (no API calls) |
 | `./run.sh --summary` | Show the results so far (no API calls) |
 | `./run.sh --table S3` | Write a round-by-round table and chart for S3 (no API calls) |
 | `./run.sh --recheck` | Score every passed text again now |
 
-Useful options include `--max-rounds N` (3 to 20), `--threshold 30%` (the pass line, 10% to 50%), `--top-k` and `--char-budget`. A run is always judged by the pass line it started with, in re-checks and the summary too. `./run.sh --help` lists them all. Ctrl+C stops at the next safe point; running the same command again resumes from where it stopped.
+Useful options include `--threshold 30%` (the pass line, 10% to 50%), `--top-k` and `--char-budget`. A run is always judged by the pass line it started with, in re-checks and the summary too. `./run.sh --help` lists them all. Ctrl+C stops at the next safe point; running the same command again resumes from where it stopped.
 
 ## How it uses the Sapling API
 
 - **Endpoints:** `POST /api/v1/aidetect` scores text with per-sentence scores, and `/api/v1/account/status` reads your allowance. Status calls aren't billed.
-- **Billing:** every scoring costs the text's length in characters. A sample costs at most (1 + rounds + 2) scorings, plus a margin because rewrites can make the text longer. A 1,000-word text is about 6,800 characters per scoring, so a worst-case 10-round run is about 88,000 characters. Most samples stop early. `./run.sh --estimate` shows the worst case before you spend anything.
+- **Billing:** every scoring costs the text's length in characters. A run is 1 scoring for the original, 1 per round and 2 more after a pass, plus a margin because rewrites can make the text longer. A 1,000-word text is about 6,800 characters per scoring. A run that passes in round 1 costs about 29,000 characters; one that stalls straight away (the original and 5 rounds) about 43,000; the worst case, 50 rounds, about 380,000. `./run.sh --estimate` shows the numbers for your samples before you spend anything.
 - **Fresh scores:** every request is sent with `zero_retention`, so Sapling scores it fresh (no cached answer for repeated text) and doesn't keep the text.
 - **Staying in budget:** the bench reads your real allowance and checks it fits before each sample and each call. It stops cleanly when the allowance runs out (HTTP 402) and waits and retries on short rate limits (429 and 503, up to 5 minutes).
 - **Your key** stays in `.env`. It is sent only to Sapling and never printed.

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="waterline-token" content="__WATERLINE_TOKEN__">
-<meta name="description" content="Waterline: the local page for the AI Evade Bench. Paste a sample, pick the rounds and the pass line, and watch its Sapling score round by round.">
+<meta name="description" content="Waterline: the local page for the AI Evade Bench. Paste a sample, pick the pass line, and watch its Sapling score round by round.">
 <meta name="theme-color" content="#0a1114">
 <title>Waterline · AI Evade Bench</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -79,21 +79,12 @@
         </div>
 
         <div class="box-row">
-          <div class="pickers">
-            <div class="picker" id="rounds" role="group" aria-labelledby="rounds-l">
-              <span class="picker-l" id="rounds-l">Rounds</span>
-              <button type="button" class="step" data-step="-1" aria-label="One round fewer">&minus;</button>
-              <output class="picker-n" id="rounds-n" aria-live="polite">10</output>
-              <button type="button" class="step" data-step="1" aria-label="One round more">+</button>
-              <input class="picker-range" id="rounds-range" type="range" min="3" max="20" step="1" value="10" aria-label="Rounds, 3 to 20">
-            </div>
-            <div class="picker" id="pass" role="group" aria-labelledby="pass-l">
-              <span class="picker-l" id="pass-l">Pass below</span>
-              <button type="button" class="step" data-step="-5" aria-label="Pass line 5% lower">&minus;</button>
-              <output class="picker-n" id="pass-n" aria-live="polite">50%</output>
-              <button type="button" class="step" data-step="5" aria-label="Pass line 5% higher">+</button>
-              <input class="picker-range" id="pass-range" type="range" min="10" max="50" step="5" value="50" aria-label="Pass line, an AI score of 10% to 50%">
-            </div>
+          <div class="picker" id="pass" role="group" aria-labelledby="pass-l">
+            <span class="picker-l" id="pass-l">Pass below</span>
+            <button type="button" class="step" data-step="-5" aria-label="Pass line 5% lower">&minus;</button>
+            <output class="picker-n" id="pass-n" aria-live="polite">50%</output>
+            <button type="button" class="step" data-step="5" aria-label="Pass line 5% higher">+</button>
+            <input class="picker-range" id="pass-range" type="range" min="10" max="50" step="5" value="50" aria-label="Pass line, an AI score of 10% to 50%">
           </div>
           <label class="file-btn">
             <input type="file" id="file" accept=".txt,.md,text/plain,text/markdown">
@@ -104,7 +95,7 @@
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h13M11 5l5 5-5 5"/></svg>
           </button>
         </div>
-        <p class="rounds-hint">3 to 20 rounds, and a pass line from 10% to 50%. A sample stops as soon as its AI score drops below the line.</p>
+        <p class="rounds-hint">Pick a pass line from 10% to 50%. The bench keeps rewriting until the AI score drops below it. It stops early if 5 rounds in a row don't beat the lowest score so far, and never goes past 50 rounds.</p>
 
         <div class="more-row">
           <details class="more">
@@ -210,7 +201,7 @@
       <div class="sec-head">
         <span class="idx" aria-hidden="true"></span>
         <h2 id="controls-h">Controls</h2>
-        <p class="sec-sub">Each button runs the same command as <code>/bench</code> in the chat. Runs use what you picked above: <b class="rounds-echo">10</b> rounds, passing below <b class="pass-echo">50%</b>.</p>
+        <p class="sec-sub">Each button runs the same command as <code>/bench</code> in the chat. Runs use the pass line you picked above: below <b class="pass-echo">50%</b>.</p>
       </div>
       <div class="cmds">
         <button type="button" class="cmd" data-job="plain">
@@ -234,7 +225,7 @@
         <button type="button" class="cmd" data-quick="estimate">
           <span class="cmd-i">04</span>
           <span class="cmd-t">Estimate the cost</span>
-          <span class="cmd-d">Worst-case characters per sample at the rounds you picked. No Sapling calls.</span>
+          <span class="cmd-d">Characters per round for each sample, and the worst case at 50 rounds. No Sapling calls.</span>
           <code>/bench estimate</code>
         </button>
         <button type="button" class="cmd" data-quick="status">
@@ -286,7 +277,7 @@
         <div class="meter panel meter-side">
           <span class="k">What that buys</span>
           <b class="meter-n meter-n-sm" id="m-runs">--</b>
-          <p class="v" id="m-runs-sub">Worst-case runs of an average sample, at the rounds you picked.</p>
+          <p class="v" id="m-runs-sub">Rounds of an average sample: each round is one scoring.</p>
           <button type="button" class="btn btn-line" id="m-refresh">Check again</button>
           <p class="fine" id="m-checked"></p>
         </div>

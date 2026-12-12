@@ -146,7 +146,6 @@ QUICK = {
     "table":    ("Round table for {s}", lambda s: ["--table", s]),
 }
 OPTIONS = {   # page setting -> (flag, type, lowest, highest)
-    "rounds": ("--max-rounds", int, bench.MIN_ROUNDS, bench.MAX_ROUNDS),
     "topk": ("--top-k", int, 1, 20),
     "retries": ("--fact-retries", int, 0, 10),
     "threshold": ("--threshold", float, bench.MIN_THRESHOLD, bench.MAX_THRESHOLD),   # the pass line, 0.1-0.5
@@ -518,7 +517,7 @@ def _read_log(name, log):
             continue
         r = s.get("round")
         if r == "config":
-            config = {"threshold": _num(s.get("threshold")), "max_rounds": _num(s.get("max_rounds"), int),
+            config = {"threshold": _num(s.get("threshold")), "max_rounds": _num(s.get("round_ceiling", s.get("max_rounds")), int),
                       "top_k": _num(s.get("top_k"), int)}
         elif r == "final":
             fl = s.get("fact_lock_totals") or {}

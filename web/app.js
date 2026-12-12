@@ -5,10 +5,10 @@
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const TOKEN = ($('meta[name="waterline-token"]') || {}).content || '';
-  const MIN_R = 3, MAX_R = 20, DEFAULT_R = 10, MAX_BYTES = 4 * 1024 * 1024;
+  const ROUND_CEILING = 50, STALL_ROUNDS = 5, MAX_BYTES = 4 * 1024 * 1024;   // as in bench.py
   const MIN_P = 10, MAX_P = 50, DEFAULT_P = 50, STEP_P = 5;   // the pass line, in % (bench.py: 10% to 50%)
   const S = {
-    busy: false, job: null, samples: [], quota: null, rounds: DEFAULT_R, pass: DEFAULT_P, seq: 0,
+    busy: false, job: null, samples: [], quota: null, pass: DEFAULT_P, seq: 0,
     live: null, file: null, offline: false, histories: {},
   };
   const mesh = () => window.WaterlineMesh || { setEnergy() {}, pulse() {} };
@@ -115,7 +115,7 @@
     setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 350); }, 6500);
   }
 
-  // ---------------------------------------------------------------- the pickers: rounds and the pass line
+  // ---------------------------------------------------------------- the pass line picker
   // id: the group (#id-n shows the value, #id-range is the slider, .step buttons move by data-step)
   function picker(id, min, max, step, def, show, onSet) {
     const range = $(`#${id}-range`), out = $(`#${id}-n`), steps = $$(`#${id} .step`);
@@ -136,11 +136,6 @@
     range.addEventListener('input', () => set(range.value));
     return set;
   }
-  const setRounds = picker('rounds', MIN_R, MAX_R, 1, DEFAULT_R, String, (n) => {
-    S.rounds = n;
-    $$('.rounds-echo').forEach((e) => { e.textContent = String(n); });
-    renderQuota(S.quota);
-  });
   const setPass = picker('pass', MIN_P, MAX_P, STEP_P, DEFAULT_P, (n) => n + '%', (n) => {
     S.pass = n;
     $$('.pass-echo').forEach((e) => { e.textContent = n + '%'; });
@@ -149,7 +144,7 @@
 
   function runOptions() {
     const box = $('#box');
-    const o = { rounds: S.rounds, threshold: S.pass / 100 };
+    const o = { threshold: S.pass / 100 };
     for (const k of ['topk', 'retries']) {
       const v = box.elements[k].value.trim();
       if (v !== '') o[k] = v;
@@ -268,7 +263,7 @@
       ta.value = '';
       clearFile();
       for (const k of ['model', 'genre', 'topic', 'generated_by', 'created', 'source', 'prompt', 'notes', 'name']) els[k].value = '';
-      const tail = r.note ? ' ' + r.note : r.job ? ` Running now, up to ${S.rounds} rounds, passing below ${S.pass}%.` : ' Not run yet: press Run it on its card when you want.';
+      const tail = r.note ? ' ' + r.note : r.job ? ` Running now, until its AI score drops below ${S.pass}%.` : ' Not run yet: press Run it on its card when you want.';
       say(`${a.name} added: ${plural(a.words, 'word')}, ${fmtN(a.chars)} characters.${tail}`, 'ok');
       toast(`${a.name} added`, r.job ? 'The bench is working on it.' : (r.note || 'Ready when you are.'), 'pass');
       refreshSamples();
@@ -338,12 +333,11 @@
       : `${fmtN(q.used_month)} used of ${fmtN(monLim)}${q.month_start ? ` · month started ${fmtDay(q.month_start)}` : ''}`);
     const sized = S.samples.filter((s) => s.chars);
     const avg = sized.length ? sized.reduce((a, s) => a + s.chars, 0) / sized.length : 7000;
-    const scorings = 1 + S.rounds + 2;
-    const perRun = avg * scorings * 1.05;
+    const perRound = avg * 1.05;
     const spend = [day, mon].filter((v) => v != null);
     const can = spend.length ? Math.min(...spend) : null;
-    $('#m-runs').textContent = can == null ? '--' : fmtN(Math.floor(can / perRun));
-    $('#m-runs-sub').textContent = `Worst-case runs of a ${fmtN(avg)}-character sample at ${S.rounds} rounds (${scorings} scorings each, most runs stop much sooner).`;
+    $('#m-runs').textContent = can == null ? '--' : fmtN(Math.floor(can / perRound));
+    $('#m-runs-sub').textContent = `Rounds of a ${fmtN(avg)}-character sample: each round is one scoring. A run also scores the original once, and twice more after a pass.`;
     $('#m-checked').textContent = q.checked ? `Checked at ${fmtWhen(q.checked)}. Checking is free.` : '';
   }
 
@@ -433,7 +427,7 @@
   // ---------------------------------------------------------------- live run panel
   const Live = {
     reset(title, cmd) {
-      S.live = { sample: null, current: null, pts: [], th: S.pass / 100, max: S.rounds, round: null, chars: null, lock: [0, 0], damage: null, results: [], lastMsg: null, stopping: false, stopped: null, stoppedSample: null, events: 0, rechecks: 0, done: null, started: null };
+      S.live = { sample: null, current: null, pts: [], th: S.pass / 100, max: ROUND_CEILING, round: null, chars: null, lock: [0, 0], damage: null, results: [], lastMsg: null, stopping: false, stopped: null, stoppedSample: null, events: 0, rechecks: 0, done: null, started: null };
       $('#live-title').textContent = title;
       $('#live-cmd').textContent = cmd || '';
       $('#run-list').replaceChildren();
@@ -506,7 +500,7 @@
       L.events++;
       switch (ev.kind) {
         case 'sample':
-          L.sample = ev.sample; L.current = ev.sample; L.resuming = !!ev.resuming; L.pts = []; L.th = ev.threshold ?? 0.5; L.max = ev.max_rounds ?? S.rounds;
+          L.sample = ev.sample; L.current = ev.sample; L.resuming = !!ev.resuming; L.pts = []; L.th = ev.threshold ?? 0.5; L.max = ev.max_rounds ?? ROUND_CEILING;
           if (!L.stopping) this.badge('run', 'Running');
           L.round = null; L.chars = null; L.lock = [0, 0]; L.damage = null;
           $('#live-title').textContent = ev.resuming ? `${ev.sample}, picking up where it stopped` : ev.sample;
@@ -530,8 +524,8 @@
           }
           break;
         case 'rewriting':
-          this.status(`Rewriting round ${ev.round} of ${L.max} at most. The fact lock checks every sentence.`);
-          railRunning(`Round ${ev.round} of ${L.max} at most`);
+          this.status(`Rewriting round ${ev.round}. The fact lock checks every sentence.`);
+          railRunning(`Round ${ev.round}`);
           break;
         case 'score': {
           if (ev.round === 'stability') L.pts.push({ label: 'R' + ev.n, p: ev.ai_prob, stab: true });
@@ -548,7 +542,7 @@
           const human = ev.ai_prob < L.th;
           if (ev.round === 'stability') this.status(`Re-score ${ev.n}: ${pct(ev.ai_prob)}%. Checking that the pass holds.`);
           else if (ev.round === 0) this.status(`The original scored ${pct(ev.ai_prob)}%. ${human ? 'It already reads human.' : 'Starting the rewrites.'}`);
-          else this.status(`Round ${ev.round}: ${pct(ev.ai_prob)}%. ${human ? 'It reads human now.' : ev.round >= L.max ? 'That was the last round.' : 'Still reads AI.'}`);
+          else this.status(`Round ${ev.round}: ${pct(ev.ai_prob)}%. ${human ? 'It reads human now.' : ev.round >= L.max ? `That was round ${L.max}, the most a run takes.` : 'Still reads AI.'}`);
           railRunning(`${ev.round === 'stability' ? 'Re-score' : 'Round ' + ev.round}: ${pct(ev.ai_prob)}%`);
           break;
         }
@@ -559,13 +553,22 @@
           L.results.push(ev);
           L.round = ev.rounds; L.chars = ev.chars;
           L.damage = { numbers: ev.numbers_changed, names: ev.names_lost, junk: ev.junk };
+          this.score(ev.prob_final);   // the recorded final: without a pass, the lowest score, not the last
           this.stats(ev.seconds);
           const dmg = ev.numbers_changed + ev.names_lost + ev.junk;
           const span = `${pct(ev.prob_start)}% to ${pct(ev.prob_final)}%`;
           let tone, msg;
           if (ev.passed === 'yes') { tone = 'pass'; msg = `Passed in ${plural(ev.rounds, 'round')}: ${span}, no facts changed.`; }
           else if (ev.detector_pass === 'yes') { tone = 'warn'; msg = `Reads human (${span}) but ${dmg} ${dmg === 1 ? 'fact' : 'facts'} changed, so it doesn't count as a pass.`; }
-          else { tone = 'fail'; msg = `Still reads AI after ${plural(ev.rounds, 'round')}: ${span}.`; }
+          else {
+            tone = 'fail';
+            const kept = ev.best_round == null || ev.best_round === ev.rounds ? ''
+              : ` The final text is ${ev.best_round === 0 ? 'the original' : `round ${ev.best_round}`}, its lowest score.`;
+            if (ev.stop === 'stalled') msg = `Stopped after ${plural(ev.rounds, 'round')}: ${STALL_ROUNDS} in a row didn't beat its lowest score, ${pct(ev.prob_final)}%.${kept}`;
+            else if (ev.stop === 'ceiling') msg = `Stopped at ${plural(ev.rounds, 'round')}, the most a run takes. Its lowest score was ${pct(ev.prob_final)}%.${kept}`;
+            else if (ev.stop === 'noop') msg = `Stopped after ${plural(ev.rounds, 'round')}: the rewriter stopped changing the text. Its lowest score was ${pct(ev.prob_final)}%.${kept}`;
+            else msg = `Still reads AI after ${plural(ev.rounds, 'round')}: ${span}.`;
+          }
           L.lastMsg = { tone: tone === 'warn' ? 'warn' : tone, badge: ev.passed === 'yes' ? 'Passed' : ev.detector_pass === 'yes' ? 'Facts changed' : 'Not passed', text: `${ev.sample}: ${msg}` };
           L.current = null;
           this.offer(ev.sample);
@@ -729,7 +732,7 @@
     $('#run-sub').textContent = 'The most recent finished run. A new run replaces this view live.';
     const L = S.live;
     L.th = (h.config && h.config.threshold) || 0.5;
-    L.max = (h.config && h.config.max_rounds) || S.rounds;
+    L.max = (h.config && h.config.max_rounds) || ROUND_CEILING;
     L.pts = historyPoints(h);
     L.round = num(last.rounds_used);
     L.chars = num(last.chars_used);
@@ -821,7 +824,7 @@
       } else {
         fact('Words', fmtN(s.words));
         fact('Characters', fmtN(s.chars));
-        fact('Worst case', fmtBig(s.chars * (3 + S.rounds) * 1.05));
+        fact('Per round', fmtBig(s.chars * 1.05));
         fact('Provenance', s.provenance);
       }
       card.append(facts);
@@ -933,7 +936,6 @@
     try {
       const body = { action };
       if (sample) body.sample = sample;
-      if (action === 'estimate') body.options = { rounds: S.rounds };
       const r = await api('/api/quick', body);
       for (const ev of r.events || []) if (ev.kind === 'quota') renderQuota({ ok: true, ...ev, checked: new Date().toISOString() });
       const pre = el('pre', '', r.lines.join('\n') || '(no output)');
@@ -1022,7 +1024,6 @@
 
   // ---------------------------------------------------------------- start
   async function init() {
-    setRounds(DEFAULT_R);
     setPass(DEFAULT_P);
     updateCount();
     updateGo();

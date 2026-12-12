@@ -239,9 +239,7 @@ body.dragging .drop-over { opacity: 1; }
 .picker-range::-moz-range-track { height: 2px; background: rgba(214, 240, 140, 0.18); }
 .picker-range::-moz-range-progress { height: 2px; background: var(--lime); }
 .picker-range::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: var(--lime-hi); }
-/* the two pickers share the first row; the file and Run buttons go on the next */
-.pickers { display: flex; gap: 14px; flex: 1 1 100%; }
-.pickers .picker { flex: 1 1 0; grid-template-columns: auto 44px 1fr 44px; }
+#pass { grid-template-columns: auto 44px 74px 44px; }   /* room for "50%" */
 .rounds-hint { margin: 10px 0 0; font-size: 13.5px; color: var(--muted); }
 
 .file-btn { position: relative; display: inline-flex; }
@@ -576,8 +574,7 @@ h2 { margin: 0; font: 300 clamp(1.8rem, 3.2vw, 3rem)/1.05 var(--f-display); text
   .hero { padding-top: calc(var(--bar-h) + 28px); }
   .box { padding: 16px 14px 14px; }
   .box-row { gap: 10px; }
-  .pickers { flex-direction: column; gap: 10px; }
-  .pickers .picker { grid-template-columns: minmax(108px, auto) 44px 1fr 44px; }   /* one label width: the steppers line up */
+  .picker, #pass { width: 100%; grid-template-columns: auto 44px 1fr 44px; }
   .file-btn, .file-btn span { width: 100%; justify-content: center; }
   .btn-go { width: 100%; margin-left: 0; }
   .more-row { grid-template-columns: 1fr; }
