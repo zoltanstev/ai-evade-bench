@@ -419,12 +419,20 @@
       $('#live-title').textContent = title;
       $('#live-cmd').textContent = cmd || '';
       $('#run-list').replaceChildren();
+      this.offer(null);
       this.score(null);
       this.stats();
       drawChart($('#chart'), [], 0.5);
     },
     badge(tone, text) { const b = $('#live-badge'); b.dataset.tone = tone; b.textContent = text; },
     status(text) { $('#status').textContent = text; },
+    offer(name) {
+      // the run panel's Open final text button, for the sample it last finished
+      const b = $('#open-final');
+      b.hidden = !name;
+      b.dataset.sample = name || '';
+      b.textContent = name ? `Open ${name}'s final text` : 'Open final text';
+    },
     score(p) {
       const L = S.live;
       $('#score-n').textContent = p == null ? '--' : pct(p);
@@ -542,6 +550,7 @@
           else { tone = 'fail'; msg = `Still reads AI after ${plural(ev.rounds, 'round')}: ${span}.`; }
           L.lastMsg = { tone: tone === 'warn' ? 'warn' : tone, badge: ev.passed === 'yes' ? 'Passed' : ev.detector_pass === 'yes' ? 'Facts changed' : 'Not passed', text: `${ev.sample}: ${msg}` };
           L.current = null;
+          this.offer(ev.sample);
           if (!L.stopping) { this.badge(L.lastMsg.tone, L.lastMsg.badge); this.status(L.lastMsg.text); }
           if (!replay) refreshSamples();
           this.note(msg, tone === 'warn' ? 'fail' : tone, ev.sample);
@@ -714,6 +723,7 @@
     drawChart($('#chart'), L.pts, L.th);
     const passed = last.passed === 'yes', det = last.detector_pass === 'yes';
     Live.badge(passed ? 'pass' : det ? 'warn' : 'fail', passed ? 'Passed' : det ? 'Facts changed' : 'Not passed');
+    Live.offer(s.output ? s.name : null);
     Live.status(`${s.name} ${passed ? 'passed' : det ? 'read human but changed facts' : 'still read AI'} after ${plural(L.round || 0, 'round')}, on ${fmtDay(last.timestamp)}: ${pct(num(last.prob_start))}% to ${pct(num(last.prob_final))}%.`);
   }
 
@@ -811,6 +821,7 @@
       if (!last || s.paused) mk('btn-soft', s.paused ? 'Resume it' : 'Run it', 'run');
       else mk('btn-soft', 'Run it again', 'rerun');
       if (last || s.paused) mk('btn-line', 'Round table', 'table');
+      if (s.output) mk('btn-line', 'Open final text', 'open');
       acts.querySelectorAll('[data-act="run"], [data-act="rerun"]').forEach((b) => { b.disabled = S.busy; });
       card.append(acts);
       box.append(card);
@@ -848,6 +859,7 @@
     if (!b) return;
     const name = b.closest('.card').dataset.sample;
     if (b.dataset.act === 'table') openTable(name);
+    else if (b.dataset.act === 'open') openFinal(name, b);
     else startJob(b.dataset.act, name);
   });
 
@@ -883,6 +895,20 @@
   }
   $('#sheet-x').addEventListener('click', () => sheet.close());
   sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
+
+  async function openFinal(name, btn) {
+    // the server opens the saved file in TextEdit; the text itself never comes to the page
+    if (btn) btn.disabled = true;
+    try {
+      const r = await api('/api/open', { sample: name });
+      toast(`Opened ${name}'s final text`, `In ${r.app}, read-only. It's saved at ${r.file}.`, '');
+    } catch (e) {
+      toast("Couldn't open the final text", e.message, 'bad');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+  $('#open-final').addEventListener('click', (e) => openFinal(e.currentTarget.dataset.sample, e.currentTarget));
 
   async function runQuick(action, sample, btn) {
     if (btn) { btn.disabled = true; btn.classList.add('is-busy'); }

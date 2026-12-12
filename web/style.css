@@ -364,6 +364,7 @@ h2 { margin: 0; font: 300 clamp(1.8rem, 3.2vw, 3rem)/1.05 var(--f-display); text
 .score[data-tone="ai"] { color: var(--ai); }
 .score[data-tone="human"] { color: var(--human); }
 .status { margin: auto 0 0; padding-top: 18px; font-size: 15px; color: var(--ink-2); min-height: 3.2em; }
+.open-final { align-self: flex-start; margin-top: 10px; min-height: 44px; padding: 0 16px; font-size: 11px; }
 .chart-wrap { min-width: 0; }
 .chart { width: 100%; height: auto; display: block; overflow: visible; }
 .chart .grid-l { stroke: rgba(214, 240, 140, 0.08); stroke-width: 1; }

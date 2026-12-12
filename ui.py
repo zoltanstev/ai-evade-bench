@@ -16,6 +16,8 @@ website open in the same browser can't press the buttons).
 Privacy: sample text comes in (pasted or dropped) and bench.add_bytes writes it to corpus/.
 Nothing this server sends back contains sample text: bench.py's output is scores, counts and
 status, and the round history is read from the run logs field by field, numbers only.
+"Open final text" hands the saved file to TextEdit (xdg-open on Linux); its text never goes
+through the page.
 The Sapling key stays in .env and is only ever sent to Sapling.
 """
 import argparse
@@ -465,12 +467,13 @@ def samples():
                 "added": e.get("added") if e else None,
                 "provenance": "missing" if e is None else ("partial" if gaps else "complete"),
                 "paused": (bench.STATE_DIR / f"{name}.json").exists(),
-                "runs": 0, "last": None, "rechecks": []}
+                "runs": 0, "last": None, "rechecks": [], "output": False}
         mine = [r for r in rows if r["sample"] == name]
         if mine:
             last = mine[-1]
             info["runs"] = len(mine)
             info["last"] = {k: last.get(k, "") for k in ROW_FIELDS}
+            info["output"] = _output_path(last.get("output_file")) is not None
             info["rechecks"] = [
                 {"hours": _num(x["hours_since_pass"]), "ai_prob": _num(x["ai_prob"]),
                  "verdict": x["verdict"], "when": x["check_time"]}
@@ -625,6 +628,43 @@ def add(body):
                      else "a run started from the terminal or the chat is going")
             note = f"{added['name']} is added but hasn't started: {where}. Press Run on its card when that run finishes."
     return {"ok": True, "added": added, "job": job, "note": note}
+
+
+def _output_path(rel):
+    """results/<rel> if it is a final text in results/outputs/ that exists, else None."""
+    if not isinstance(rel, str) or not rel:
+        return None
+    p = (bench.RESULTS / rel).resolve()
+    if p.parent != bench.OUT_DIR.resolve() or p.suffix != ".txt" or not p.is_file():
+        return None
+    return p
+
+
+def open_final_text(name):
+    """Open the final text of the sample's latest finished run in TextEdit. Only the file's name
+    comes back; the text goes from the file to the editor and never through the page."""
+    rows = [r for r in bench.read_rows(bench.CSV_PATH) if r.get("sample") == name]
+    p = _output_path(rows[-1].get("output_file")) if rows else None
+    if p is None:
+        raise Refused(f"{name} has no final text yet. It's saved when a run finishes.")
+    shown = f"results/outputs/{p.name}"
+    try:   # read-only, so an edit in the editor can't change the recorded result (re-checks score this file)
+        p.chmod(p.stat().st_mode & ~0o222)
+    except OSError:
+        pass
+    if sys.platform == "darwin":
+        cmd, app = ["open", "-e", str(p)], "TextEdit"
+    elif sys.platform.startswith("linux"):
+        cmd, app = ["xdg-open", str(p)], "your text editor"
+    else:
+        raise Refused(f"Open it from the bench folder: {shown}")
+    try:
+        r = subprocess.run(cmd, cwd=ROOT, capture_output=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        r = None
+    if r is None or r.returncode != 0:
+        raise Refused(f"Couldn't open it. It's in the bench folder: {shown}")
+    return {"file": shown, "app": app}
 
 
 # ---------------------------------------------------------------- HTTP
@@ -805,6 +845,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, **run_quick(action, sample, flags)})
             if url.path == "/api/stop":
                 return self._json({"ok": True, "sent": stop_job()})
+            if url.path == "/api/open":
+                return self._json({"ok": True, **open_final_text(_known_sample(body.get("sample")))})
             raise Refused("Not found.", HTTPStatus.NOT_FOUND)
         except Refused as e:
             return self._error(e.status, str(e), **e.extra)
