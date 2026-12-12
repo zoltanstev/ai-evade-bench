@@ -1650,7 +1650,7 @@ def main():
     load_env()
     key = os.environ.get("SAPLING_API_KEY")
     if not key:
-        sys.exit("SAPLING_API_KEY is not set (export it, or put it in .env next to run.sh).")
+        sys.exit("SAPLING_API_KEY is not set. Run ./setup.sh to add your key (it goes in .env next to run.sh).")
 
     print("Account status (not billed):")
     raw = account_status(key)
