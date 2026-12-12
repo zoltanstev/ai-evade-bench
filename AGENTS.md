@@ -23,7 +23,7 @@ Run `./setup.sh --no-prompts`. It installs everything and skips the keys and the
 The commands are in README.md under "The command line", and in `./run.sh --help`.
 
 - Scoring spends the person's Sapling characters. `./run.sh --status`, `--estimate`, `--summary` and `--table` are free. `./run.sh`, `./run.sh add FILE` (it runs the sample unless you pass `--no-run`), `--only` and `--recheck` score text: run them when the person asks for a run, and ask first when the run is your own idea.
-- The rewriter is T5 on this computer unless the person names another. `--rewriter opus`, `sonnet` or `haiku` sends the sentences being rewritten to Anthropic and bills the person's Anthropic key: pass it when the person asked for that rewriter in the same request. `./run.sh --check-claude` is free and sends no text.
+- The rewriter is T5 on this computer unless the person names another in the same request. `--rewriter opus`, `sonnet` or `haiku` sends the sentences being rewritten to Anthropic and bills the person's Anthropic key. `--rewriter SERVER:MODEL` (such as `ollama:qwen3:4b`) uses a model in the person's local model app; it stays on this computer unless `./run.sh --rewriters` labels the server as another computer. `--rewriters` and `--check-claude` are free and send no text.
 - A sample can run up to 50 rounds and take several minutes: allow up to 10 minutes per command. If a command is cut off, running it again picks up from the last saved round.
 - `STOPPED CLEANLY`: pass on the reason. Running the same command again continues from where it stopped.
 - `Another bench run is in progress`: a run from the page or the terminal holds the lock. Say so and wait for the person instead of retrying.

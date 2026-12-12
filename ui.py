@@ -19,6 +19,10 @@ history read from the run logs field by field, numbers only. The one exception i
 the person asks to read: "Open final text" either hands the saved file to TextEdit (xdg-open on
 Linux) or, with "On this page", sends that one text to the page (/api/final, token required).
 The Sapling key stays in .env and is only ever sent to Sapling.
+
+The rewriter list (/api/rewriters) asks each local model server (Ollama, LM Studio, and any in
+rewriters.json) which models it has. That request carries no sample text. A server added from
+the page must be on this computer.
 """
 import argparse
 import base64
@@ -543,7 +547,7 @@ def _read_log(name, log):
         if r == "config":
             config = {"threshold": _num(s.get("threshold")), "max_rounds": _num(s.get("round_ceiling", s.get("max_rounds")), int),
                       "top_k": _num(s.get("top_k"), int),
-                      "rewriter": s.get("rewriter_name") if s.get("rewriter_name") in bench.REWRITERS else "t5"}
+                      "rewriter": _rewriter_name(s.get("rewriter_name"))}
         elif r == "final":
             fl = s.get("fact_lock_totals") or {}
             final = {"passed": s.get("passed") if s.get("passed") in ("yes", "no") else None,
@@ -587,6 +591,37 @@ def _str_field(v, limit=2000):
     return v.strip()[:limit]
 
 
+def _rewriter_name(v):
+    """A rewriter name from a run log, if it has the shape of one (it's shown on the page); else t5."""
+    if isinstance(v, str) and v not in bench.REWRITERS:
+        server, _, model = v.partition(":")
+        if bench.SERVER_NAME_RE.match(server) and bench.MODEL_ID_RE.match(model):
+            return v
+    return v if v in bench.REWRITERS else "t5"
+
+
+def rewriters():
+    """What the picker offers: the built-in rewriters and each local model server with the models
+    it lists. Asking a server for its list sends no text."""
+    return {**bench.rewriter_catalog(timeout=0.8), "claude_key": claude_key_present()}
+
+
+def change_servers(body):
+    """Add or remove a local model server (rewriters.json). From the page, a server must be on
+    this computer: one elsewhere would be sent the sentences being rewritten."""
+    action = body.get("action")
+    try:
+        if action == "add":
+            bench.save_server(body.get("name"), body.get("url"), body.get("label"))
+        elif action == "remove":
+            bench.remove_server(body.get("name"))
+        else:
+            raise Refused("Unknown button.")
+    except ValueError as e:
+        raise Refused(str(e))
+    return rewriters()
+
+
 def _options(body):
     flags = []
     opts = body.get("options") or {}
@@ -607,9 +642,13 @@ def _options(body):
         flags += [flag, str(v)]
     rw = opts.get("rewriter")
     if rw not in (None, "", "t5"):
-        if not isinstance(rw, str) or rw not in bench.REWRITERS:
+        if not isinstance(rw, str) or len(rw) > 240:
             raise Refused("Unknown rewriter.")
-        if bench.REWRITERS[rw]["cloud"] and not claude_key_present():
+        try:
+            spec = bench.resolve_rewriter(rw)
+        except ValueError:
+            raise Refused("Unknown rewriter.")
+        if spec["kind"] == "claude" and not claude_key_present():
             raise Refused("The Claude rewriter needs an Anthropic key. Run ./setup.sh --anthropic-key in Terminal.")
         flags += ["--rewriter", rw]
     if opts.get("judges") is False:
@@ -815,6 +854,8 @@ class Handler(BaseHTTPRequestHandler):
                                    "claude_key": claude_key_present()})
             if url.path == "/api/samples":
                 return self._json({"ok": True, "samples": samples(), "busy": FEED.busy()})
+            if url.path == "/api/rewriters":
+                return self._json({"ok": True, **rewriters()})
             if url.path == "/api/quota":
                 return self._json(QUOTA.get(fresh=q.get("fresh", ["0"])[0] == "1"))
             if url.path == "/api/history":
@@ -898,6 +939,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, **run_quick(action, sample, flags)})
             if url.path == "/api/stop":
                 return self._json({"ok": True, "sent": stop_job()})
+            if url.path == "/api/servers":
+                return self._json({"ok": True, **change_servers(body)})
             if url.path == "/api/final":
                 return self._json({"ok": True, **final_text(_known_sample(body.get("sample")))})
             if url.path == "/api/open":

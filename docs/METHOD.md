@@ -12,7 +12,7 @@ For each AI-generated sample in `corpus/`:
 
 4. **What detectors it wasn't aimed at say**: two free detectors on your computer, the judges, score the original and every round. They never steer the rewrite.
 
-Every run is logged exactly as measured, including runs where the score doesn't fall. Each run names its rewriter (`--rewriter`): the T5 paraphraser on your computer, which is the default, or a Claude model in Anthropic's cloud.
+Every run is logged exactly as measured, including runs where the score doesn't fall. Each run names its rewriter (`--rewriter`): the T5 paraphraser on your computer, which is the default, a model of your own in a local model app, or a Claude model in Anthropic's cloud.
 
 ## Corpus rule
 
@@ -38,7 +38,7 @@ Each log starts with a `config` record (rewriter, model, device, CUDA/MPS availa
 
 ## The rewriter: fact-locked
 
-The rewriter may change wording. It may not change facts, and nothing in it adds mistakes, typos or noise on purpose: the only step that changes words is the paraphrase (T5 or Claude), and every other step either protects or refuses. There is no unlocked mode. The rewriter refuses to rewrite until the bench has given it the original sample, and the facts are always taken from the original, never from a later rewrite.
+The rewriter may change wording. It may not change facts, and nothing in it adds mistakes, typos or noise on purpose: the only step that changes words is the paraphrase (T5, Claude or a local model), and every other step either protects or refuses. There is no unlocked mode. The rewriter refuses to rewrite until the bench has given it the original sample, and the facts are always taken from the original, never from a later rewrite.
 
 What counts as a fact is defined once, in the facts section of `bench.py`, and the same definitions are used for the damage check (see Content checks). So the lock protects exactly what the bench measures.
 
@@ -69,6 +69,18 @@ Changed from texthumanizer, besides the lock: the text is split into sentences b
 - **Cost.** The tokens Anthropic reports for each request are added up and priced at the picked model's list price ($4 / $20 per million tokens in / out for Opus 5.5, $2 / $10 for Sonnet 5.5, $0.10 / $0.50 for Haiku 5.5, in December 2026). It's an estimate of the bill, printed with the run and saved as `rewriter_usd`. A reply that came from a fallback model is priced the same way.
 - **The key** is `BENCH_ANTHROPIC_API_KEY` in `.env`, entered with `./setup.sh --anthropic-key`. The bench passes it to Anthropic's own address and drops `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_PROFILE` and `ANTHROPIC_CUSTOM_HEADERS` from its own process first, so it can't use another tool's key, sign-in or address, and other tools don't read the bench's. `./run.sh --check-claude` checks the key by asking which of the three models it can use: no text is sent and nothing is billed.
 - **Errors** stop the run cleanly with the reason (a refused key, a model the key can't use, a rate or spending limit, a network failure). Anthropic's error text isn't printed, since it could quote a sentence. The run is checkpointed and the same command continues it.
+
+## A local model as the rewriter (optional)
+
+`--rewriter SERVER:MODEL` swaps the T5 paraphrase for a model in a local model app. `SERVER` is `ollama` (http://127.0.0.1:11434/v1), `lmstudio` (http://127.0.0.1:1234/v1) or a server you added; `MODEL` is the model's name in that app, such as `ollama:qwen3:4b`. `./run.sh --rewriters` lists what's available. Everything around the paraphrase is unchanged, as with Claude, and the sentences go no further than the app on your computer.
+
+- **The request** is the OpenAI chat format, `POST /chat/completions`: the same instruction as the Claude rewriter plus a line giving the reply shape, then the sentences as JSON with ids. It asks for a JSON-schema reply (`response_format`); a server that refuses that is asked again in words only, for the rest of the run. No key is sent.
+- **8 sentences per request.** A reply that can't be read is asked again one sentence at a time. After two unreadable batch replies in a row, the run asks one sentence at a time from then on. A sentence that never comes back usable keeps its original wording.
+- **Settings.** Temperature 0.3 + 0.7 x diversity (0.79 for a whole-document round, 0.93 for sentence rounds), up to 8,192 output tokens, and a seed of `--seed` plus the request's number in the run, so each request differs and a run can be repeated as far as the app honours seeds. A request may take up to 10 minutes before the run stops cleanly.
+- **Thinking models** work: the bench reads only the answer, and drops a `<think>` block if the app leaves one in it. They are slower.
+- **Before a run** the bench asks the server for its model list (`GET /models`), and stops with the reason if the server isn't answering or doesn't list the model.
+- **Logged.** The `config` record gets a `local` block: the server, its address, the batch size and settings, and what the app reports about the model (for Ollama: digest, family, parameter size, quantization). Each round gets `local` (requests, tokens in and out when the app reports them, unusable replies), and the final record `local_totals`.
+- **More servers.** `rewriters.json`, next to `bench.py`, holds servers beyond the two built-in ones: `{"servers": [{"name": "llamacpp", "label": "llama.cpp", "url": "http://127.0.0.1:8080/v1"}]}`. The page writes it (Rewriter menu > Local model servers…), and an entry with a built-in name replaces that address. An address on another computer is refused from the page; it is accepted only when written by hand with `"remote": true`, because the sentences being rewritten are sent there, and such a rewriter is labelled as another computer wherever it appears.
 
 ## The judges
 
@@ -150,6 +162,8 @@ Then:
 ./run.sh --only S1 --rerun # run a sample again (new row, new output file)
 ./run.sh --only S1 --rerun --rewriter opus   # the same, with Claude Opus 5.5 rewriting
 ./run.sh --check-claude    # check the Anthropic key and the Claude rewriters it can use (free)
+./run.sh --rewriters       # the rewriters you can pick now, with your local model apps' models (free)
+./run.sh --only S1 --rerun --rewriter ollama:qwen3:4b   # rewrite with a model in Ollama
 ./run.sh --table S1        # per-round table + plot of the latest S1 run (no API calls)
 ./run.sh --summary         # rounds, start->final score, cost, seconds, content damage, pass held
 ./run.sh --recheck         # re-check every passed output now
@@ -172,7 +186,7 @@ Open it any of these ways:
 
 Without the install, `./run.sh ui` starts the page itself: keep the Terminal window open while you use it. Closing it stops the page, and a run in progress stops at its next safe point (checkpointed; Resume continues it). If the server dies some other way, the run notices within a few seconds and stops the same way. The server picks 8800, or the next free port up to 8809; the Terminal window says which.
 
-- The box: paste a sample or drop a `.txt` / `.md` file, pick the pass line (10% to 50% in steps of 5, default 50%) and the rewriter (T5, or Claude Opus, Sonnet or Haiku once an Anthropic key is in `.env`; without one they're greyed out), press Run the bench. It is added to the corpus exactly like `./run.sh add`, then run. Optional provenance fields and the other run settings are under the box.
+- The box: paste a sample or drop a `.txt` / `.md` file, pick the pass line (10% to 50% in steps of 5, default 50%) and the rewriter, press Run the bench. The rewriter is one control that opens a menu in groups: On this computer (T5, then every model your local model apps list), Another computer (only for servers added by hand as remote), and Cloud (Claude Opus, Sonnet and Haiku, greyed out until an Anthropic key is in `.env`). The menu asks the apps for their models each time it opens. Local model servers… at its foot adds or removes a server at another address on this computer. It is added to the corpus exactly like `./run.sh add`, then run. Optional provenance fields and the other run settings are under the box.
 - Live run: each round's score as Sapling returns it, the judges' scores as dashed lines with a key under the chart, the fact-lock counts, characters used, time, and a Stop button. A Claude run ends with what it cost.
 - Controls: one button per command (run everything new, re-check, summary, estimate, Sapling status). Each runs `bench.py`, so the page and the terminal always agree.
 - Samples: one card per sample with its start and final score, rounds, cost, damage, whether the pass held, and Run / Run it again / Round table / Open final text. Open final text, also in the run panel when a run finishes, opens a small menu for the latest run's final text from `results/outputs/`: **As a .txt file** opens it in TextEdit (on Linux, the default editor), read-only, because re-checks score that file; **On this page** shows it in a panel with a Copy text button, and closing the panel clears it.

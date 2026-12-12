@@ -97,16 +97,14 @@
         </div>
         <p class="rounds-hint">Pick a pass line from 10% to 50%. The bench keeps rewriting until the AI score drops below it. It stops early if 5 rounds in a row don't beat the lowest score so far, and never goes past 50 rounds.</p>
 
-        <fieldset class="rw" id="rw">
-          <legend class="picker-l">Rewriter</legend>
-          <div class="rw-opts">
-            <label class="rw-opt"><input type="radio" name="rewriter" value="t5" checked><span>T5 <small>on this Mac</small></span></label>
-            <label class="rw-opt"><input type="radio" name="rewriter" value="opus"><span>Claude Opus 5.5 <small>cloud</small></span></label>
-            <label class="rw-opt"><input type="radio" name="rewriter" value="sonnet"><span>Claude Sonnet 5.5 <small>cloud</small></span></label>
-            <label class="rw-opt"><input type="radio" name="rewriter" value="haiku"><span>Claude Haiku 5.5 <small>cloud</small></span></label>
-          </div>
-          <p class="rw-hint" id="rw-hint" aria-live="polite">T5 rewrites on this Mac. Only the scoring leaves it, to Sapling.</p>
-        </fieldset>
+        <div class="rw" id="rw">
+          <span class="picker-l" id="rw-l">Rewriter</span>
+          <button type="button" class="rw-btn has-menu" id="rw-btn" aria-haspopup="menu" aria-expanded="false" aria-labelledby="rw-l rw-name rw-tag">
+            <span class="rw-name" id="rw-name">T5 paraphraser</span>
+            <span class="rw-tag" id="rw-tag">on this computer</span>
+          </button>
+          <p class="rw-hint" id="rw-hint" aria-live="polite">T5 rewrites on this computer. Only the scoring leaves it, to Sapling.</p>
+        </div>
 
         <div class="more-row">
           <details class="more">
@@ -306,6 +304,8 @@
     <span>To close it, press Ctrl+C in its Terminal window.</span>
   </div>
 </footer>
+
+<div class="open-menu rw-menu" id="rw-menu" role="menu" aria-label="Rewriter" hidden></div>
 
 <div class="open-menu" id="open-menu" role="menu" aria-label="Open the final text" hidden>
   <button type="button" role="menuitem" data-how="file"><b>As a .txt file</b><span id="open-menu-app">Opens in TextEdit, read-only</span></button>

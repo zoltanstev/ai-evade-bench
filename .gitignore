@@ -8,6 +8,10 @@ results/
 # Judge files downloaded by setup.sh (third-party, never committed)
 models/
 
+# Local model servers you added on the page (your own setup)
+rewriters.json
+rewriters.json.tmp
+
 # Local environment
 venv/
 .venv/

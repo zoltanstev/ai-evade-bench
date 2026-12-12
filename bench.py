@@ -19,16 +19,18 @@ number, a number word or one of the original's proper nouns, or adds junk, is ge
 or left as it was. Nothing adds mistakes on purpose. What counts as a fact or as damage is
 defined once, in the facts section.
 
-The rewriter is the T5 paraphraser on this computer unless --rewriter picks Claude (opus, sonnet
-or haiku). Claude runs in Anthropic's cloud: the sentences being rewritten are sent there with the
-bench's own Anthropic key (BENCH_ANTHROPIC_API_KEY in .env), and nothing else is. Either way the
-same fact lock checks every rewritten sentence.
+The rewriter is the T5 paraphraser on this computer unless --rewriter picks another: Claude
+(opus, sonnet or haiku), or a model of your own in a local model app (ollama:MODEL,
+lmstudio:MODEL, or a server from rewriters.json). Claude runs in Anthropic's cloud: the sentences
+being rewritten are sent there with the bench's own Anthropic key (BENCH_ANTHROPIC_API_KEY in
+.env), and nothing else is. A local model app runs on this computer, so nothing more leaves it.
+Whichever rewrites, the same fact lock checks every rewritten sentence.
 
 Judges (judges.py) are free AI detectors that run on this computer. They score the original,
 every round and the final text, but never pick what gets rewritten: Sapling alone steers.
 
 Everything is in this one file, apart from the judges. Sections, in order: settings, quota,
-scoring, rewriting steps, facts, rewriter (fact-locked T5 or Claude), judges, rewrite measures,
+scoring, rewriting steps, facts, rewriter (fact-locked T5, Claude or a local model), judges, rewrite measures,
 corpus/provenance, results files, the per-sample run, modes (estimate, summary, table, recheck),
 main.
 
@@ -241,6 +243,112 @@ ANTHROPIC_URL = "https://api.anthropic.com"
 # Its own name on purpose: Claude Code and other tools read ANTHROPIC_API_KEY, and must never pick
 # up (or bill) the bench's key, nor the bench theirs.
 CLAUDE_KEY_NAME = "BENCH_ANTHROPIC_API_KEY"
+for _spec in REWRITERS.values():
+    _spec["kind"] = "claude" if _spec["cloud"] else "t5"
+
+# A model of your own: any model app that answers the OpenAI chat format on this computer. A
+# rewriter is then SERVER:MODEL, such as ollama:qwen3:4b. More servers go in rewriters.json
+# (the page writes it; see docs/METHOD.md). An address on another computer is accepted only from
+# that file, marked "remote": true, because the sentences being rewritten would be sent there.
+LOCAL_SERVERS = {
+    "ollama": {"label": "Ollama", "url": "http://127.0.0.1:11434/v1"},
+    "lmstudio": {"label": "LM Studio", "url": "http://127.0.0.1:1234/v1"},
+}
+REWRITERS_FILE = ROOT / "rewriters.json"
+SERVER_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,23}$")
+MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$")
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def server_entry(name, url, label=None, remote=False, custom=True):
+    """A checked server entry. ValueError says what's wrong, in words fit for the page."""
+    from urllib.parse import urlsplit
+    if not isinstance(name, str) or not SERVER_NAME_RE.match(name) or name in REWRITERS:
+        raise ValueError("A server name is 1 to 24 lowercase letters, digits, - or _, starting with a letter "
+                         "(and not t5, opus, sonnet or haiku).")
+    if not isinstance(url, str) or len(url) > 300:
+        raise ValueError("The address should look like http://127.0.0.1:1234/v1")
+    try:
+        u = urlsplit(url.strip())
+        u.port   # raises ValueError on a bad port
+    except ValueError:
+        raise ValueError("The address should look like http://127.0.0.1:1234/v1")
+    if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password or u.query or u.fragment:
+        raise ValueError("The address should look like http://127.0.0.1:1234/v1")
+    here = u.hostname in LOOPBACK_HOSTS
+    if not here and not remote:
+        raise ValueError(f"{u.hostname} isn't this computer. A server on another computer would be sent the "
+                         f"sentences being rewritten, so it can only be added by hand in rewriters.json, "
+                         f'with "remote": true.')
+    path = u.path.rstrip("/") or "/v1"
+    host = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
+    clean = f"{u.scheme}://{host}{f':{u.port}' if u.port else ''}{path}"
+    label = re.sub(r"[\x00-\x1f\x7f]", "", label).strip()[:40] if isinstance(label, str) else ""
+    return {"name": name, "label": label or name, "url": clean, "remote": not here, "custom": custom,
+            "host": u.hostname}
+
+
+def _file_servers():
+    """The server entries in rewriters.json, as written (unchecked)."""
+    try:
+        data = json.loads(REWRITERS_FILE.read_text())
+    except (OSError, ValueError):
+        return []
+    items = data.get("servers") if isinstance(data, dict) else None
+    return [e for e in items if isinstance(e, dict)] if isinstance(items, list) else []
+
+
+def local_servers():
+    """{name: entry} for every usable server: the built-in ones, then rewriters.json (which may
+    replace a built-in address). An entry that doesn't check out is left out."""
+    out = {k: server_entry(k, v["url"], v["label"], custom=False) for k, v in LOCAL_SERVERS.items()}
+    for e in _file_servers():
+        try:
+            out[e.get("name")] = server_entry(e.get("name"), e.get("url"), e.get("label"),
+                                              remote=e.get("remote") is True)
+        except ValueError:
+            continue
+    return out
+
+
+def save_server(name, url, label=None):
+    """Add or replace a server in rewriters.json. This computer only: a remote one goes in by hand."""
+    entry = server_entry(name, url, label, remote=False)
+    keep = [e for e in _file_servers() if e.get("name") != name]
+    keep.append({"name": entry["name"], "label": entry["label"], "url": entry["url"]})
+    _write_servers(keep)
+    return entry
+
+
+def remove_server(name):
+    keep = [e for e in _file_servers() if e.get("name") != name]
+    if len(keep) == len(_file_servers()):
+        raise ValueError("No such server in rewriters.json.")
+    _write_servers(keep)
+
+
+def _write_servers(items):
+    tmp = REWRITERS_FILE.with_name(REWRITERS_FILE.name + ".tmp")
+    tmp.write_text(json.dumps({"servers": items}, indent=2) + "\n")
+    os.replace(tmp, REWRITERS_FILE)
+
+
+def resolve_rewriter(name):
+    """What a --rewriter value means: a built-in rewriter, or SERVER:MODEL on a local model
+    server. ValueError says what's wrong."""
+    if name in REWRITERS:
+        return REWRITERS[name]
+    server, _, model = name.partition(":") if isinstance(name, str) else ("", "", "")
+    servers = local_servers()
+    if not model or server not in servers:
+        raise ValueError(f"Unknown rewriter {name!r}. Use t5, opus, sonnet or haiku, or SERVER:MODEL with one of "
+                         f"these servers: {', '.join(servers)}. ./run.sh --rewriters lists what's available.")
+    if not MODEL_ID_RE.match(model):
+        raise ValueError("That model name has characters the bench doesn't accept.")
+    sv = servers[server]
+    where = f"on {sv['host']}" if sv["remote"] else "on this computer"
+    return {"kind": "local", "cloud": sv["remote"], "model": model, "server": sv,
+            "label": f"{model} in {sv['label']} ({where})"}
 
 
 # ---------------------------------------------------------------- quota
@@ -643,13 +751,19 @@ def configure(device="auto", seed=0, batch_size=16, fact_retries=2, rewriter="t5
                   fact_retries=max(0, int(fact_retries)), rewriter=rewriter)
 
 
+_SPECS = {}
+
+
 def rewriter_spec():
-    return REWRITERS[CONFIG["rewriter"]]
+    name = CONFIG["rewriter"]
+    if name not in _SPECS:
+        _SPECS[name] = resolve_rewriter(name)
+    return _SPECS[name]
 
 
 def rewriter_id():
     spec = rewriter_spec()
-    if not spec["cloud"]:
+    if spec["kind"] == "t5":
         return REWRITER_ID
     return f"fact-locked {spec['label']} (texthumanizer 1.1.3 term masking and cleanup)"
 
@@ -766,8 +880,11 @@ def _cleanup(out, sentence):
 
 def _generate(prompts_in, diversity, attempt=0):
     """One paraphrase per input from the chosen rewriter. Order is preserved."""
-    if rewriter_spec()["cloud"]:
+    kind = rewriter_spec()["kind"]
+    if kind == "claude":
         return _claude_generate(prompts_in, attempt)
+    if kind == "local":
+        return _local_generate(prompts_in, diversity, attempt)
     return _t5_generate(prompts_in, diversity)
 
 
@@ -922,7 +1039,7 @@ def check_claude():
         sys.exit("No Anthropic key yet. Run ./setup.sh --anthropic-key in Terminal (it's typed at a hidden prompt).")
     c = _claude_client()
     for name, spec in REWRITERS.items():
-        if not spec["cloud"]:
+        if spec["kind"] != "claude":
             continue
         try:
             c["client"].models.retrieve(spec["model"])
@@ -933,6 +1050,197 @@ def check_claude():
             print(f"  --rewriter {name}: {spec['model']} is not available to this key")
         except c["lib"].APIConnectionError:
             sys.exit("  Couldn't reach Anthropic (network).")
+
+
+# ---------------------------------------------------------------- a local model as the rewriter
+#
+# Any model in a model app that answers the OpenAI chat format (Ollama, LM Studio, llama.cpp's
+# server and others). Same job as Claude's: the same instruction, the sentences as JSON, a JSON
+# list of rewrites back, and the same fact lock on every reply. Small models follow the reply
+# format less well, so requests are smaller, and a reply that can't be read is asked again one
+# sentence at a time.
+
+LOCAL_BATCH = 8            # sentences per request
+LOCAL_MAX_TOKENS = 8192    # room for a model that thinks before it answers
+LOCAL_TIMEOUT = 600.0      # seconds per request: a big model on a small computer is slow
+LOCAL = {"requests": 0, "input_tokens": 0, "output_tokens": 0, "bad_replies": 0, "last_call_empty": False}
+LOCAL_COUNTS = ("requests", "input_tokens", "output_tokens", "bad_replies")
+_LOCAL = {"plain": False,  # True once the server has refused response_format: ask in words only
+          "batch_fails": 0}  # unreadable batch replies in a row; at 2 the run goes one sentence at a time
+LOCAL_FORMAT_NOTE = (' Reply with JSON only, in this shape: {"rewrites": [{"id": 0, "text": "..."}]}')
+
+
+def server_models(sv, timeout=1.0):
+    """(is the server answering, the model names it lists). Asks only for the list."""
+    try:
+        r = httpx.get(sv["url"] + "/models", timeout=timeout)
+    except httpx.HTTPError:
+        return False, []
+    if r.status_code != 200:
+        return True, []
+    try:
+        ids = [m.get("id") for m in r.json().get("data") or [] if isinstance(m, dict)]
+    except (ValueError, AttributeError):
+        return True, []
+    return True, sorted(i for i in ids if isinstance(i, str) and MODEL_ID_RE.match(i) and "embed" not in i.lower())
+
+
+def rewriter_catalog(timeout=1.0):
+    """Every rewriter there is to pick: the built-in ones, and each local server with whether
+    it's answering and the models it lists. Sends no text."""
+    servers = []
+    for sv in local_servers().values():
+        running, models = server_models(sv, timeout)
+        servers.append({**{k: sv[k] for k in ("name", "label", "url", "remote", "custom")},
+                        "running": running, "models": models})
+    return {"builtin": [{"id": k, "label": v["label"], "kind": v["kind"]} for k, v in REWRITERS.items()],
+            "servers": servers}
+
+
+def mode_rewriters():
+    """--rewriters: what --rewriter can be right now. Free: it only asks local servers for their lists."""
+    cat = rewriter_catalog()
+    print("Rewriters (--rewriter NAME):")
+    for b in cat["builtin"]:
+        note = ""
+        if b["kind"] == "claude" and not claude_key():
+            note = "   needs an Anthropic key: ./setup.sh --anthropic-key"
+        print(f"  {b['id']:<34}{b['label']}{note}")
+    for sv in cat["servers"]:
+        where = "another computer" if sv["remote"] else "this computer"
+        if not sv["running"]:
+            print(f"  {sv['name'] + ':MODEL':<34}{sv['label']} isn't answering at {sv['url']} ({where})")
+        elif not sv["models"]:
+            print(f"  {sv['name'] + ':MODEL':<34}{sv['label']} is running at {sv['url']} but lists no models ({where})")
+        for m in sv["models"]:
+            print(f"  {sv['name'] + ':' + m:<34}{m} in {sv['label']} ({where})")
+    print("A local model runs in a model app such as Ollama or LM Studio. Add another server on the page, "
+          "or in rewriters.json.")
+
+
+def check_local(spec):
+    """Before a run: is the server answering, and does it have the model? Exits with what to do."""
+    sv = spec["server"]
+    running, models = server_models(sv, timeout=5.0)
+    if not running:
+        sys.exit(f"{sv['label']} isn't answering at {sv['url']}. Start it (open the app, or its server), "
+                 f"then run this again.")
+    if models and spec["model"] not in models:
+        sys.exit(f"{sv['label']} doesn't list a model called {spec['model']}. It has: {', '.join(models[:20])}"
+                 f"{' ...' if len(models) > 20 else ''}")
+
+
+def local_details(spec):
+    """What the server says about the model (Ollama: digest, size, quantization), for the run log."""
+    sv = spec["server"]
+    root = sv["url"][:-3] if sv["url"].endswith("/v1") else sv["url"]
+    try:
+        r = httpx.get(root + "/api/tags", timeout=3.0)
+        for m in r.json().get("models") or []:
+            if isinstance(m, dict) and spec["model"] in (m.get("name"), m.get("model")):
+                d = m.get("details") if isinstance(m.get("details"), dict) else {}
+                return {"digest": str(m.get("digest") or "")[:16], **{
+                    k: str(d[k])[:40] for k in ("family", "parameter_size", "quantization_level", "format") if d.get(k)}}
+    except (httpx.HTTPError, ValueError, AttributeError):
+        pass
+    return {}
+
+
+def _local_post(spec, body):
+    sv = spec["server"]
+    try:
+        r = httpx.post(sv["url"] + "/chat/completions", json=body, timeout=LOCAL_TIMEOUT)
+    except httpx.TimeoutException:
+        raise StopRun(f"{sv['label']} took more than {int(LOCAL_TIMEOUT // 60)} minutes on one request; "
+                      f"the model may be too big for this computer")
+    except httpx.HTTPError:
+        raise StopRun(f"couldn't reach {sv['label']} at {sv['url']}; is it still running?")
+    return r
+
+
+def _local_ask(spec, items, diversity, attempt):
+    """One request for these (id, sentence) pairs. {id: rewrite} for what came back usable."""
+    user = json.dumps({"sentences": [{"id": i, "text": t} for i, t in items]}, ensure_ascii=False)
+    if attempt:
+        user = CLAUDE_RETRY_NOTE + "\n\n" + user
+    body = {"model": spec["model"], "stream": False, "max_tokens": LOCAL_MAX_TOKENS,
+            "temperature": round(0.3 + 0.7 * diversity, 2),
+            "seed": CONFIG["seed"] + LOCAL["requests"],   # a new seed each request, the same from run to run
+            "messages": [{"role": "system", "content": CLAUDE_SYSTEM + LOCAL_FORMAT_NOTE},
+                         {"role": "user", "content": user}]}
+    if not _LOCAL["plain"]:
+        body["response_format"] = {"type": "json_schema", "json_schema": {
+            "name": "rewrites", "strict": True, "schema": CLAUDE_SCHEMA}}
+    t = time.monotonic()
+    try:
+        r = _local_post(spec, body)
+        if r.status_code == 400 and not _LOCAL["plain"]:   # a server that doesn't take a schema
+            _LOCAL["plain"] = True
+            body.pop("response_format")
+            r = _local_post(spec, body)
+    finally:
+        TIMING["generate_s"] += time.monotonic() - t
+    TIMING["generate_calls"] += 1
+    TIMING["sentences_generated"] += len(items)
+    LOCAL["requests"] += 1
+    if r.status_code == 404:
+        raise StopRun(f"{spec['server']['label']} doesn't have the model {spec['model']}")
+    if r.status_code != 200:   # (the body isn't printed: it could quote a sentence)
+        raise StopRun(f"{spec['server']['label']} returned error {r.status_code}")
+    try:
+        data = r.json()
+        usage = data.get("usage") or {}
+        LOCAL["input_tokens"] += int(usage.get("prompt_tokens") or 0)
+        LOCAL["output_tokens"] += int(usage.get("completion_tokens") or 0)
+        text = data["choices"][0]["message"].get("content") or ""
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return {}
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)   # a thinking model's notes, if left in
+    a, b = text.find("{"), text.rfind("}")
+    try:
+        got = json.loads(text[a:b + 1])["rewrites"] if a >= 0 and b > a else None
+    except (ValueError, KeyError, TypeError):
+        got = None
+    want = {i for i, _ in items}
+    out = {}
+    for it in got if isinstance(got, list) else []:
+        if not isinstance(it, dict) or not isinstance(it.get("text"), str):
+            continue
+        try:
+            i = int(it.get("id"))
+        except (TypeError, ValueError):
+            continue
+        if i in want and it["text"].strip():
+            out[i] = it["text"].strip()
+    return out
+
+
+def _local_generate(prompts_in, diversity, attempt):
+    spec = rewriter_spec()
+    out = list(prompts_in)   # a sentence that doesn't come back stays as it was: the lock keeps it
+    usable = 0
+    step = 1 if _LOCAL["batch_fails"] >= 2 else LOCAL_BATCH   # a model that can't do batches isn't asked for them
+    for k in range(0, len(prompts_in), step):
+        part = [(i, prompts_in[i]) for i in range(k, min(k + step, len(prompts_in)))]
+        got = _local_ask(spec, part, diversity, attempt)
+        if len(part) > 1:
+            _LOCAL["batch_fails"] = 0 if got else _LOCAL["batch_fails"] + 1
+        if not got and len(part) > 1:   # couldn't read the reply: ask again, one sentence at a time
+            LOCAL["bad_replies"] += 1
+            for one in part:
+                check_stop()
+                g = _local_ask(spec, [one], diversity, attempt)
+                if not g:
+                    LOCAL["bad_replies"] += 1
+                got.update(g)
+        elif not got:
+            LOCAL["bad_replies"] += 1
+        usable += bool(got)
+        for i, text in got.items():
+            out[i] = text
+        check_stop()
+    LOCAL["last_call_empty"] = not usable
+    return out
 
 
 # ---------------------------------------------------------------- judges
@@ -994,8 +1302,9 @@ def _locked_paraphrase(sentences, diversity):
         if attempt:
             FACT_LOCK["regenerations"] += len(pending)
         raw = _generate([shielded[i][0] for i in pending], diversity, attempt)
-        if rewriter_spec()["cloud"] and CLAUDE["last_call_empty"]:
-            break   # Claude refused or sent nothing usable: keep the originals, don't pay to ask again
+        kind = rewriter_spec()["kind"]
+        if (kind == "claude" and CLAUDE["last_call_empty"]) or (kind == "local" and LOCAL["last_call_empty"]):
+            break   # refused, or nothing usable came back: keep the originals, don't ask again
         still = []
         for i, out in zip(pending, raw):
             masked, mapping = shielded[i]
@@ -1206,7 +1515,8 @@ def run_sample(s, args, key, budget):
               "settings": {k: getattr(args, k) for k in SETTING_KEYS}}
     CONFIG["fact_retries"] = args.fact_retries   # per sample: a resumed run's own value mustn't carry over
     CONFIG["rewriter"] = args.rewriter
-    cloud = rewriter_spec()["cloud"]
+    kind = rewriter_spec()["kind"]
+    cloud, local = kind == "claude", kind == "local"   # Claude; a model in a local model app
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     log_path = LOG_DIR / f"{name}__{run_id}.jsonl"
 
@@ -1245,6 +1555,11 @@ def run_sample(s, args, key, budget):
              **({"claude": {"effort": CLAUDE_EFFORT, "batch": CLAUDE_BATCH, "endpoint": ANTHROPIC_URL,
                             "fallbacks": "default" if rewriter_spec()["fallbacks"] else "none",
                             "price_per_mtok": list(rewriter_spec()["price"])}} if cloud else {}),
+             **({"local": {"server": rewriter_spec()["server"]["name"], "app": rewriter_spec()["server"]["label"],
+                           "url": rewriter_spec()["server"]["url"], "remote": rewriter_spec()["server"]["remote"],
+                           "batch": LOCAL_BATCH, "temperature": "0.3 + 0.7 x diversity",
+                           "seed": "--seed + request number", "max_tokens": LOCAL_MAX_TOKENS,
+                           "model_details": local_details(rewriter_spec())}} if local else {}),
              "judges": judges.describe() if args.judges else [],
              "device_requested": CONFIG["device"], "batch_size": CONFIG["batch_size"],
              "seed": CONFIG["seed"], "gpu_cuda": gi["cuda"], "gpu_mps": gi["mps"],
@@ -1253,7 +1568,7 @@ def run_sample(s, args, key, budget):
              "fact_lock": lock_config(),
              "corpus_sha256": hashlib.sha256(s["text"].encode("utf-8")).hexdigest()})
     def warm():   # load T5 and the judges in the background while the round-0 API call is in flight
-        if not cloud:
+        if kind == "t5":
             load()
         if args.judges:
             get_judges()
@@ -1267,7 +1582,11 @@ def run_sample(s, args, key, budget):
             print(f"           judges: {judges_line(js)}  (local, {secs}s)")
         return js, {"judges": js, "judges_margin": jm, "judges_s": secs} if js else {}
 
-    def claude_delta(before):
+    def claude_delta(before):   # what this round's rewriting used: Claude's bill, or a local model's counts
+        if local:
+            d = {k: LOCAL[k] - before["local_" + k] for k in LOCAL_COUNTS}
+            st["local"] = {k: (st.get("local") or {}).get(k, 0) + d[k] for k in LOCAL_COUNTS}
+            return {"local": d}
         if not cloud:
             return {}
         d = {k: CLAUDE[k] - before[k] for k in CLAUDE_COUNTS}
@@ -1321,7 +1640,7 @@ def run_sample(s, args, key, budget):
         sents = st["last"]["sentences"]
         event("rewriting", sample=name, round=rnd, attempt=st["attempts"])
         before = phase_snapshot()
-        claude_before = dict(CLAUDE)
+        claude_before = {**CLAUDE, **{"local_" + k: v for k, v in LOCAL.items()}}
         t_rw = time.monotonic()
         if rnd == 1 or not sents:
             if rnd > 1:
@@ -1467,6 +1786,7 @@ def run_sample(s, args, key, budget):
              "seconds_active": row["seconds_active"],
              "judges_start": st.get("judges_start") or {}, "judges_final": (st.get("best") or {}).get("judges") or {},
              **({"claude_totals": st.get("claude") or {}} if cloud else {}),
+             **({"local_totals": st.get("local") or {}} if local else {}),
              **{k: c[k] for k in ("numbers_missing", "numbers_added", "names_lost_list", "junk_tokens",
                                   "nonwords", "new_fragments", "new_duplicates")}})
         state_path.unlink(missing_ok=True)
@@ -1487,6 +1807,11 @@ def run_sample(s, args, key, budget):
               + (f"; {cs['refusals']} refused" if cs.get("refusals") else "")
               + (f"; {cs['bad_replies']} replies unusable" if cs.get("bad_replies") else "")
               + (f"; {cs['fallback_replies']} answered by a fallback model" if cs.get("fallback_replies") else ""))
+    if local:
+        ls = st.get("local") or {}
+        print(f"     {rewriter_spec()['label']}: {ls.get('requests', 0)} requests"
+              + (f", {ls['input_tokens']:,} tokens in, {ls['output_tokens']:,} out" if ls.get("output_tokens") else "")
+              + (f"; {ls['bad_replies']} replies unusable" if ls.get("bad_replies") else ""))
     event("result", sample=name, passed=row["passed"], detector_pass=row["detector_pass"],
           rounds=st["rounds"], prob_start=row["prob_start"], prob_final=row["prob_final"],
           chars=st["chars"], seconds=row["seconds_active"], numbers_changed=c["numbers_changed"],
@@ -1590,13 +1915,14 @@ def mode_summary():
     if any(r.get("rewriter") for r in rows):
         print("\nRewriter and judges (judges score each round but never steer; start -> final, "
               "higher = more AI-like):")
-        print(f"{'sample':<10}{'rewriter':<10}" + "".join(f"{j['label']:<24}" for j in judges.SPECS)
+        w = max(10, 2 + max(len(r.get("rewriter") or "t5") for r in rows))
+        print(f"{'sample':<10}{'rewriter':<{w}}" + "".join(f"{j['label']:<24}" for j in judges.SPECS)
               + "Claude cost")
         for r in rows:
             cells = [f"{r.get(j['id'] + '_start') or '–'} -> {r.get(j['id'] + '_final') or '–'}"
                      if r.get(j["id"] + "_start") or r.get(j["id"] + "_final") else "–" for j in judges.SPECS]
             usd = r.get("rewriter_usd")
-            print(f"{r['sample']:<10}{(r.get('rewriter') or 't5'):<10}" + "".join(f"{c:<24}" for c in cells)
+            print(f"{r['sample']:<10}{(r.get('rewriter') or 't5'):<{w}}" + "".join(f"{c:<24}" for c in cells)
                   + (f"about ${float(usd):.4f}" if usd else ""))
 
 
@@ -1973,10 +2299,14 @@ def main():
                     help=(f"the pass line: a round passes when its AI score is below it (default "
                           f"{pct(DEFAULT_THRESHOLD)}, {pct(MIN_THRESHOLD)}-{pct(MAX_THRESHOLD)}; give 30% or 0.3). "
                           f"Re-checks and the summary judge each run by the line it ran with").replace("%", "%%"))
-    ap.add_argument("--rewriter", default="t5", choices=list(REWRITERS),
+    ap.add_argument("--rewriter", default="t5", metavar="NAME",
                     help="who rewrites: t5 = the paraphraser on this computer (default); opus, sonnet or "
                          "haiku = Claude Opus 5.5, Sonnet 5.5 or Haiku 5.5 in Anthropic's cloud (the sentences "
-                         "being rewritten are sent to Anthropic; needs an Anthropic key, added with ./setup.sh)")
+                         "being rewritten are sent to Anthropic; needs an Anthropic key, added with ./setup.sh); "
+                         "SERVER:MODEL = a model of your own in a local model app, such as ollama:qwen3:4b or "
+                         "lmstudio:MODEL (see --rewriters)")
+    ap.add_argument("--rewriters", action="store_true",
+                    help="list the rewriters you can pick now, with the models your local model apps have (free)")
     ap.add_argument("--no-judges", dest="judges", action="store_false",
                     help="don't score rounds with the free local judges (judges.py)")
     ap.add_argument("--check-claude", action="store_true",
@@ -2016,6 +2346,12 @@ def main():
         return set_note(*args.note)
     if args.check_claude:
         return check_claude()
+    if args.rewriters:
+        return mode_rewriters()
+    try:
+        resolve_rewriter(args.rewriter)
+    except ValueError as e:
+        sys.exit(str(e))
     plain = not (args.add or args.only or args.recheck or args.status or args.estimate)
     runs = not (args.status or args.estimate)
     if runs:
@@ -2068,7 +2404,14 @@ def main():
         configure(device=args.device, seed=args.seed, batch_size=args.batch_size,
                   fact_retries=args.fact_retries, rewriter=args.rewriter)
         spec = rewriter_spec()
-        if spec["cloud"]:
+        if spec["kind"] == "local":
+            check_local(spec)
+            sv = spec["server"]
+            print(f"Rewriter: {rewriter_id()}\n  " + (
+                f"the sentences being rewritten are sent to {sv['host']}, a server on another computer"
+                if sv["remote"] else f"runs in {sv['label']} on this computer at {sv['url']}; nothing more leaves it")
+                + f"; seed {args.seed}, fact retries {args.fact_retries}")
+        elif spec["kind"] == "claude":
             if not claude_key():
                 sys.exit(f"The {spec['label']} rewriter needs an Anthropic key. Run ./setup.sh --anthropic-key "
                          f"in Terminal (it's typed at a hidden prompt and saved only in .env).")

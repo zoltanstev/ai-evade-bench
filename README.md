@@ -11,7 +11,7 @@ You give it a piece of AI-written text. It rewrites the text in rounds, has Sapl
 - **whether it holds**: the passing text is scored again right away and on later days
 - **what other detectors say**: two free detectors that run on your computer score every round too, without steering the rewrite
 
-The rewriter is your choice: a paraphrasing model that runs on your computer (the default), or a Claude model in Anthropic's cloud.
+The rewriter is your choice: a paraphrasing model that runs on your computer (the default), a model of your own in a local model app such as Ollama or LM Studio, or a Claude model in Anthropic's cloud.
 
 It comes with **Waterline**, a local web page and Mac app: paste a sample, press Run, and watch the score fall round by round. It runs on your own computer, from the terminal, the page or the app. With the default rewriter only the scoring goes out, to Sapling; with a Claude rewriter, the sentences being rewritten go to Anthropic as well. No AI assistant is needed, though you can use one (see [Setup](#setup)).
 
@@ -43,11 +43,23 @@ Every rewritten sentence goes through a **fact lock**. It's refused if it change
 | `--rewriter` | What rewrites | Where it runs | Cost |
 |---|---|---|---|
 | `t5` (the default) | a T5 paraphraser, [`humarin/chatgpt_paraphraser_on_T5_base`](https://huggingface.co/humarin/chatgpt_paraphraser_on_T5_base), the one [texthumanizer](https://pypi.org/project/texthumanizer/) uses | your computer | free |
+| `ollama:MODEL`, `lmstudio:MODEL` | any model you have in [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai), such as `ollama:qwen3:4b` | your computer | free |
 | `opus` | Claude Opus 5.5 | Anthropic's cloud | $4 per million tokens in, $20 out |
 | `sonnet` | Claude Sonnet 5.5 | Anthropic's cloud | $2 in, $10 out |
 | `haiku` | Claude Haiku 5.5 | Anthropic's cloud | $0.10 in, $0.50 out |
 
 A Claude model is far larger than the T5 paraphraser. Whether it gets a text past the detectors in fewer rounds, and with less damage, is what a run measures. It needs an Anthropic API key (see [Setup](#setup)), and the sentences being rewritten are sent to Anthropic. The prices are Anthropic's list prices in December 2026; the bench counts the tokens of every request and prints what the run cost.
+
+### Your own local model
+
+If you run models in a local model app, any of them can be the rewriter. Nothing is installed for this and nothing more leaves your computer: the bench asks the app, at `127.0.0.1`, to paraphrase the sentences, and puts every reply through the fact lock.
+
+1. **Start the app.** Ollama answers as soon as it's running. In LM Studio, turn on its local server.
+2. **Pick a model.** The models you've downloaded there show up in the page's **Rewriter** menu, under "On this computer", and in `./run.sh --rewriters`. On the command line a model is `SERVER:MODEL`, for example `--rewriter ollama:qwen3:4b`.
+
+Another app works too if it answers the OpenAI chat format, as llama.cpp's server does: add its address under **Local model servers…** in the Rewriter menu. From the page, the address has to be on this computer.
+
+How large a model you can run depends on your computer's memory, and a larger model generally paraphrases better. A small model gets more sentences refused by the fact lock and sometimes answers in the wrong shape; the bench then asks again one sentence at a time. This was checked against Ollama. LM Studio documents the same request format, but the bench hasn't been run with it yet.
 
 ### The judges
 
@@ -70,6 +82,7 @@ The full method, every setting and every recorded field are in [docs/METHOD.md](
 - About 4 GB of disk: about 1 GB for the Python libraries, 850 MB for the paraphrasing model and 1.9 GB for the two judges. The models download once.
 - 8 GB of memory is enough.
 - For a Claude rewriter only: an Anthropic API key (optional; see [The Claude rewriter](#the-claude-rewriter-optional)).
+- For a model of your own only: Ollama, LM Studio or a similar app, with a model in it (optional; see [Your own local model](#your-own-local-model)).
 - For the Mac app only: Apple's command line tools (`xcode-select --install`).
 
 **No AI assistant or AI account is needed.** With the default rewriter, the only outside service is Sapling, the detector being tested. The paraphrasing model and the judges are free and open: setup downloads them from Hugging Face (and one small helper file from GitHub), with no sign-up, and they run on your own computer. The paraphraser uses the Apple GPU or an NVIDIA GPU when there is one and the CPU otherwise; the judges use the CPU. A Claude rewriter is the one optional exception: it runs in Anthropic's cloud and needs an Anthropic account.
@@ -147,8 +160,9 @@ On a Mac, run `mac/install.sh` once to get the **Waterline app** in Applications
 | `./run.sh --table S3` | Write a round-by-round table and chart for S3 (no API calls) |
 | `./run.sh --recheck` | Score every passed text again now |
 | `./run.sh --check-claude` | Check the Anthropic key and which Claude rewriters it can use (free, no text sent) |
+| `./run.sh --rewriters` | List the rewriters you can pick now, with the models in your local model apps (free, no text sent) |
 
-Useful options include `--threshold 30%` (the pass line, 10% to 50%), `--rewriter` (`t5`, `opus`, `sonnet` or `haiku`), `--no-judges`, `--top-k` and `--char-budget`. A run is always judged by the pass line it started with, in re-checks and the summary too. `./run.sh --help` lists them all. Ctrl+C stops at the next safe point; running the same command again resumes from where it stopped.
+Useful options include `--threshold 30%` (the pass line, 10% to 50%), `--rewriter` (`t5`, `opus`, `sonnet`, `haiku` or a local `SERVER:MODEL`), `--no-judges`, `--top-k` and `--char-budget`. A run is always judged by the pass line it started with, in re-checks and the summary too. `./run.sh --help` lists them all. Ctrl+C stops at the next safe point; running the same command again resumes from where it stopped.
 
 ## How it uses the Sapling API
 
@@ -185,7 +199,7 @@ Everything is written to `results/`, which git ignores:
 
 ## Privacy
 
-Samples can be private, so the bench keeps their text off the screen. The terminal, the page and the chat command show only scores and counts. To read a final text, press **Open final text** on its card and pick **As a .txt file** (it opens in TextEdit, read-only so the recorded result can't change by accident) or **On this page** (it shows in a panel you can copy from; closing the panel clears it). That panel is the only place the page shows sample text, and only when you ask. The text stays in `corpus/` and `results/` on your computer. With the default rewriter, the only place it's sent is Sapling, for scoring. With a Claude rewriter, the sentences being rewritten are also sent to Anthropic. The judges run on your computer and send nothing. The page answers only on 127.0.0.1 and refuses requests from other websites. `.gitignore` keeps `corpus/`, `results/` and `.env` out of git.
+Samples can be private, so the bench keeps their text off the screen. The terminal, the page and the chat command show only scores and counts. To read a final text, press **Open final text** on its card and pick **As a .txt file** (it opens in TextEdit, read-only so the recorded result can't change by accident) or **On this page** (it shows in a panel you can copy from; closing the panel clears it). That panel is the only place the page shows sample text, and only when you ask. The text stays in `corpus/` and `results/` on your computer. With the default rewriter, the only place it's sent is Sapling, for scoring. With a Claude rewriter, the sentences being rewritten are also sent to Anthropic. A model in a local model app rewrites on your computer, like the default. The judges run on your computer and send nothing. The page answers only on 127.0.0.1 and refuses requests from other websites. `.gitignore` keeps `corpus/`, `results/` and `.env` out of git.
 
 **AI assistants are kept out of the text too.** The folder tells AI coding assistants to leave `corpus/` (the samples), `results/` (everything the bench writes about them) and `.env` (your key) unread, and blocks the ones that a file can block:
 
@@ -205,6 +219,7 @@ To protect a sample saved somewhere else before you add it, such as your Downloa
 bench.py        the benchmark: scoring, the fact-locked rewriter, runs, results
 judges.py       the judges: two free detectors that run on your computer
 models/         a helper file one judge needs, downloaded by setup (not in git)
+rewriters.json  local model servers you added, if any (not in git)
 ui.py           Waterline's local server (Python standard library only)
 web/            the page: HTML, CSS, JavaScript, the animated background, fonts
 mac/            the Mac app (Swift), its icon, and the install and uninstall scripts
@@ -221,7 +236,7 @@ AGENTS.md       the rules for AI assistants
 
 - Only Sapling steers the rewrite. The judges score the same text and never steer, so their numbers show how a rewrite aimed at Sapling carries over to detectors it wasn't aimed at. Results describe the rewriter and detectors named in each run, at the versions logged with it.
 - The judges read 512 tokens at a time. A longer text is scored in chunks and averaged, and under about 75 words their scores are less reliable.
-- A Claude rewrite can't be repeated exactly: the API takes no seed.
+- A Claude rewrite can't be repeated exactly: the API takes no seed. A local model is sent a seed, and how closely it repeats depends on the app.
 - Whether the rewritten text still reads well is a human judgment. The bench measures rounds, cost and factual damage, not style. A `human_review` column is there for your verdict.
 - T5 rewrites are sampled: the same seed, device and settings repeat a run, and different ones won't.
 

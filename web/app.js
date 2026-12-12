@@ -11,10 +11,14 @@
   const S = {
     busy: false, job: null, samples: [], quota: null, pass: DEFAULT_P, seq: 0,
     live: null, file: null, offline: false, histories: {}, claudeKey: false,
+    rewriter: 't5', catalog: null,   // catalog: local model servers and their models, from /api/rewriters
   };
   // the judges: free detectors on this Mac that score each round but never steer
   const JUDGES = [['gpttrace', 'GPTTrace'], ['conpara', 'ConPara']];
   const REWRITERS = { t5: 'T5', opus: 'Claude Opus 5.5', sonnet: 'Claude Sonnet 5.5', haiku: 'Claude Haiku 5.5' };
+  const CLAUDE_PRICE = { opus: '$4 in, $20 out', sonnet: '$2 in, $10 out', haiku: '$0.10 in, $0.50 out' };   // per million tokens
+  // a rewriter's name for messages: a built-in one, or the model of SERVER:MODEL
+  const rewriterName = (id) => REWRITERS[id] || (typeof id === 'string' && id.includes(':') ? id.slice(id.indexOf(':') + 1) : 'T5');
   const mesh = () => window.WaterlineMesh || { setEnergy() {}, pulse() {} };
 
   // ---------------------------------------------------------------- small helpers
@@ -147,24 +151,195 @@
   });
 
   // ---------------------------------------------------------------- the rewriter picker
-  function rewriterChoice() {
-    const r = $('#box').elements.rewriter;
-    return r && REWRITERS[r.value] ? r.value : 't5';
+  // One control, one menu: "On this computer" (T5 and the models in your local model apps),
+  // "Another computer" (servers added by hand in rewriters.json) and "Cloud" (Claude).
+  const rwBtn = $('#rw-btn'), rwMenu = $('#rw-menu');
+  const servers = () => (S.catalog && S.catalog.servers) || [];
+  function rewriterChoice() { return S.rewriter; }
+  function rewriterInfo(id) {
+    if (id === 't5') return { kind: 't5', name: 'T5 paraphraser', tag: 'on this computer' };
+    if (REWRITERS[id]) return { kind: 'claude', name: REWRITERS[id], tag: 'cloud' };
+    const cut = id.indexOf(':');
+    const sv = servers().find((s) => s.name === id.slice(0, cut)) || { label: id.slice(0, cut), remote: false };
+    return { kind: 'local', name: id.slice(cut + 1), server: sv, remote: !!sv.remote, tag: sv.remote ? 'another computer' : sv.label };
   }
   function updateRewriter() {
-    const hint = $('#rw-hint');
-    const v = rewriterChoice();
-    $$('#rw input').forEach((i) => { i.disabled = i.value !== 't5' && !S.claudeKey; });
-    if (v === 't5') {
-      hint.dataset.tone = '';
-      hint.replaceChildren('T5 rewrites on this Mac. Only the scoring leaves it, to Sapling.',
-        ...(S.claudeKey ? [] : [' The Claude options need an Anthropic key: run ', el('code', '', './setup.sh --anthropic-key'), ' in Terminal.']));
-    } else {
-      hint.dataset.tone = 'cloud';
-      hint.textContent = `${REWRITERS[v]} runs in Anthropic's cloud: the sentences being rewritten are sent to Anthropic, with your own Anthropic key, and billed to it. The fact lock still checks every sentence.`;
+    const hint = $('#rw-hint'), tag = $('#rw-tag');
+    const i = rewriterInfo(S.rewriter);
+    $('#rw-name').textContent = i.name;
+    tag.textContent = i.tag;
+    tag.dataset.tone = hint.dataset.tone = i.kind === 'claude' || i.remote ? 'cloud' : '';
+    if (i.kind === 't5') hint.textContent = 'T5 rewrites on this computer. Only the scoring leaves it, to Sapling.';
+    else if (i.kind === 'claude') hint.textContent = `${i.name} runs in Anthropic's cloud: the sentences being rewritten are sent to Anthropic, with your own Anthropic key, and billed to it. The fact lock still checks every sentence.`;
+    else if (i.remote) hint.textContent = `${i.name} runs in ${i.server.label} on another computer: the sentences being rewritten are sent there. The fact lock still checks every sentence.`;
+    else hint.textContent = `${i.name} rewrites on this computer, in ${i.server.label}. Only the scoring leaves it, to Sapling. The fact lock still checks every sentence.`;
+  }
+  function pickRewriter(id) {
+    S.rewriter = id;
+    updateRewriter();
+    closeRwMenu(true);
+  }
+  function rwItem(id, name, tag, opts = {}) {
+    const b = el('button');
+    b.type = 'button';
+    b.setAttribute('role', 'menuitemradio');
+    b.setAttribute('aria-checked', String(id === S.rewriter));
+    b.dataset.id = id;
+    b.disabled = !!opts.disabled;
+    const t = el('span', '', tag);
+    if (opts.tone) t.dataset.tone = opts.tone;
+    b.append(el('b', '', name), t);
+    return b;
+  }
+  function renderRwMenu() {
+    const here = [rwItem('t5', 'T5 paraphraser', 'free')];
+    const away = [];
+    let found = 0;
+    for (const sv of servers()) {
+      for (const m of sv.models || []) {
+        found += !sv.remote;
+        (sv.remote ? away : here).push(rwItem(`${sv.name}:${m}`, m, sv.label, sv.remote ? { tone: 'cloud' } : {}));
+      }
+    }
+    const idle = servers().filter((sv) => !sv.remote && sv.running && !(sv.models || []).length).map((sv) => sv.label);
+    const nodes = [el('div', 'rw-group', 'On this computer'), ...here];
+    if (!S.catalog) nodes.push(el('p', 'rw-note', 'Looking for local models…'));
+    else if (!found) nodes.push(el('p', 'rw-note', idle.length
+      ? `${idle.join(' and ')} ${idle.length > 1 ? 'are' : 'is'} running but ${idle.length > 1 ? 'have' : 'has'} no models yet. Download one there and it shows up here.`
+      : 'To use a model of your own, start Ollama or LM Studio. Its models show up here.'));
+    if (away.length) nodes.push(el('div', 'rw-group', 'Another computer'), ...away);
+    nodes.push(el('div', 'rw-group', 'Cloud'));
+    for (const id of ['opus', 'sonnet', 'haiku']) {
+      nodes.push(rwItem(id, REWRITERS[id], S.claudeKey ? CLAUDE_PRICE[id] : 'needs a key', { disabled: !S.claudeKey }));
+    }
+    if (S.claudeKey) nodes.push(el('p', 'rw-note', 'Prices are per million tokens. The sentences being rewritten are sent to Anthropic.'));
+    else {
+      const p = el('p', 'rw-note', 'Claude needs an Anthropic key: run ');
+      p.append(el('code', '', './setup.sh --anthropic-key'), ' in Terminal.');
+      nodes.push(p);
+    }
+    const more = el('button', 'rw-more');
+    more.type = 'button';
+    more.setAttribute('role', 'menuitem');
+    more.dataset.act = 'servers';
+    more.append(el('b', '', 'Local model servers…'), el('span', '', 'Add one at another address'));
+    nodes.push(more);
+    rwMenu.replaceChildren(...nodes);
+  }
+  function placeRwMenu() {
+    const r = rwBtn.getBoundingClientRect(), w = rwMenu.offsetWidth, h = rwMenu.offsetHeight;
+    const below = r.bottom + 6 + h <= innerHeight || r.top - 6 - h < 0;
+    rwMenu.style.left = `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`;
+    rwMenu.style.top = `${Math.max(8, below ? Math.min(r.bottom + 6, innerHeight - h - 8) : r.top - 6 - h)}px`;
+  }
+  function closeRwMenu(focusBack) {
+    if (rwMenu.hidden) return;
+    rwMenu.hidden = true;
+    rwBtn.setAttribute('aria-expanded', 'false');
+    if (focusBack) rwBtn.focus();
+  }
+  async function loadCatalog() {
+    try {
+      const c = await api('/api/rewriters');
+      S.catalog = c;
+      S.claudeKey = !!c.claude_key;
+    } catch (e) { if (!S.catalog) S.catalog = { servers: [] }; }
+    updateRewriter();
+  }
+  async function showRwMenu() {
+    if (!rwMenu.hidden) return closeRwMenu(true);
+    renderRwMenu();
+    rwMenu.hidden = false;
+    rwBtn.setAttribute('aria-expanded', 'true');
+    placeRwMenu();
+    (rwMenu.querySelector('[aria-checked="true"]') || rwMenu.querySelector('button:not(:disabled)')).focus();
+    await loadCatalog();   // a model app started since the page loaded shows up now
+    if (rwMenu.hidden) return;
+    const inMenu = rwMenu.contains(document.activeElement);
+    const at = inMenu && document.activeElement.dataset.id;
+    renderRwMenu();
+    placeRwMenu();
+    if (inMenu) (rwMenu.querySelector(at ? `[data-id="${CSS.escape(at)}"]` : '.rw-more') || rwMenu.querySelector('button:not(:disabled)')).focus();
+  }
+  rwBtn.addEventListener('click', showRwMenu);
+  rwMenu.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b || b.disabled) return;
+    if (b.dataset.act === 'servers') { closeRwMenu(false); showServers(); } else pickRewriter(b.dataset.id);
+  });
+  rwMenu.addEventListener('keydown', (e) => {
+    const items = $$('button:not(:disabled)', rwMenu);
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'Escape') { e.preventDefault(); closeRwMenu(true); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      items[e.key === 'Home' ? 0 : items.length - 1].focus();
+    } else if (e.key === 'Tab') closeRwMenu(false);
+  });
+  document.addEventListener('click', (e) => {
+    if (!rwMenu.hidden && !rwMenu.contains(e.target) && !rwBtn.contains(e.target)) closeRwMenu(false);
+  });
+  window.addEventListener('scroll', () => closeRwMenu(false), { passive: true });
+  window.addEventListener('resize', () => closeRwMenu(false));
+
+  // the sheet behind "Local model servers…": what the bench looks for, and one more at another address
+  function showServers(msg) {
+    const intro = el('p', 'fine', 'A local model runs in a model app on this computer. The bench looks for Ollama and LM Studio at their usual addresses. If your app answers somewhere else, add its address here: any server that takes the OpenAI chat format works. Models you download in the app then show up in the Rewriter menu.');
+    const list = el('ul', 'srv-list');
+    for (const sv of servers()) {
+      const li = el('li');
+      const n = (sv.models || []).length;
+      const state = el('span', 'srv-state', sv.running ? `Running, ${plural(n, 'model')}` : 'Not answering');
+      state.dataset.on = sv.running ? 'yes' : 'no';
+      li.append(el('b', '', sv.label + (sv.remote ? ' (another computer)' : '')), el('code', '', sv.url), state);
+      if (sv.custom) {
+        const x = el('button', 'btn btn-line', 'Remove');
+        x.type = 'button';
+        x.addEventListener('click', () => changeServers({ action: 'remove', name: sv.name }, x));
+        li.append(x);
+      }
+      list.append(li);
+    }
+    const form = el('form', 'srv-form');
+    form.noValidate = true;
+    const fields = el('div', 'fields');
+    const name = el('input'), url = el('input');
+    name.name = 'name'; name.maxLength = 24; name.placeholder = 'e.g. llamacpp'; name.autocomplete = 'off'; name.spellcheck = false;
+    url.name = 'url'; url.maxLength = 300; url.placeholder = 'http://127.0.0.1:8080/v1'; url.autocomplete = 'off'; url.spellcheck = false;
+    const ln = el('label', '', 'Name '), lu = el('label', '', 'Address on this computer ');
+    ln.append(name); lu.append(url);
+    const add = el('button', 'btn btn-soft', 'Add server');
+    add.type = 'submit';
+    fields.append(ln, lu, add);
+    const note = el('p', 'srv-msg', msg || '');
+    note.setAttribute('role', 'status');
+    form.append(fields, note);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const n = name.value.trim().toLowerCase(), u = url.value.trim();
+      if (!n || !u) { note.textContent = 'Give the server a short name and its address.'; return; }
+      changeServers({ action: 'add', name: n, url: u }, add);
+    });
+    openSheet('Local model servers', '', [intro, list, form]);
+  }
+  async function changeServers(body, btn) {
+    btn.disabled = true;
+    try {
+      const c = await api('/api/servers', body);
+      S.catalog = c;
+      S.claudeKey = !!c.claude_key;
+      if (S.rewriter.includes(':') && !servers().some((s) => s.name === S.rewriter.slice(0, S.rewriter.indexOf(':')))) S.rewriter = 't5';
+      updateRewriter();
+      showServers(body.action === 'add' ? '' : '');
+    } catch (e) {
+      btn.disabled = false;
+      const note = $('.srv-msg');
+      if (note) note.textContent = e.message;
     }
   }
-  $$('#rw input').forEach((i) => i.addEventListener('change', updateRewriter));
 
   function runOptions() {
     const box = $('#box');
@@ -623,6 +798,7 @@
           }
           msg += judgesText(ev.judges_start, ev.judges_final);
           if (ev.usd != null && ev.usd !== '') msg += ` ${REWRITERS[ev.rewriter] || 'Claude'} cost about $${Number(ev.usd).toFixed(2)}.`;
+          else if (ev.rewriter && !REWRITERS[ev.rewriter]) msg += ` Rewritten by ${rewriterName(ev.rewriter)}.`;
           L.lastMsg = { tone: tone === 'warn' ? 'warn' : tone, badge: ev.passed === 'yes' ? 'Passed' : ev.detector_pass === 'yes' ? 'Facts changed' : 'Not passed', text: `${ev.sample}: ${msg}` };
           L.current = null;
           this.offer(ev.sample);
@@ -1129,7 +1305,7 @@
     save.type = 'button';
     save.style.marginTop = '16px';
     save.addEventListener('click', () => runQuick('table', name, save));
-    const who = `Rewriter: ${REWRITERS[h.config && h.config.rewriter] || 'T5'}${h.final && h.final.usd != null ? `, about $${Number(h.final.usd).toFixed(2)}` : ''}. ${jcols.length ? 'The judge columns are free detectors on this Mac: they score each round but never steer. ' : ''}`;
+    const who = `Rewriter: ${rewriterName(h.config && h.config.rewriter)}${h.final && h.final.usd != null ? `, about $${Number(h.final.usd).toFixed(2)}` : ''}. ${jcols.length ? 'The judge columns are free detectors on this Mac: they score each round but never steer. ' : ''}`;
     const fine = el('p', 'fine', `Run ${h.run || ''}. Pass line ${linePct(th)}%. ${who}Save it as files runs /bench table ${name}, which writes the table and a plot into results/. This table shows scores and counts only; the text itself is under Open final text.`);
     const wrap = el('div');
     wrap.style.overflowX = 'auto';
@@ -1179,6 +1355,7 @@
     S.boot = st.boot;
     S.claudeKey = !!st.claude_key;
     updateRewriter();
+    loadCatalog();   // local model servers, in the background: the page doesn't wait for them
     renderCards();
     if (st.quota) renderQuota(st.quota);
     if (st.job) {
