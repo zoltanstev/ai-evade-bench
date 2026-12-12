@@ -1,0 +1,41 @@
+---
+name: bench
+description: Run the AI Evade Bench in this folder from a short chat command (/bench, /bench add FILE, /bench S3, status, summary, table, estimate, recheck, ui).
+---
+
+# /bench
+
+Turn the user's short command into one `./run.sh` call in this folder (the AI Evade Bench), run it, and report the numbers. The tool does the work; you translate and report.
+
+## Commands
+
+| User types | Run |
+|---|---|
+| `/bench` | `./run.sh` (new samples, then due re-checks, then the summary) |
+| `/bench add FILE [field=value ...]` | `./run.sh add FILE --field "value" ...` (copies it in as the next S-number, records provenance, runs it) |
+| `/bench add FILE ... norun` | add `--no-run` |
+| `/bench S3` or `/bench run S3` | `./run.sh --only S3` |
+| `/bench rerun S3` | `./run.sh --only S3 --rerun` |
+| `/bench status` / `estimate` / `summary` / `recheck` | `./run.sh --status` / `--estimate` / `--summary` / `--recheck` |
+| `/bench table S3` | `./run.sh --table S3` |
+| `/bench ui` | `./run.sh ui` with `run_in_background` (opens Waterline, the local page, in the browser. When `mac/install.sh` has been run, macOS starts the page on demand and this returns at once with `... already running at ...`; otherwise it keeps serving the page). Reply with the link from its first line, `Waterline is running at ...` or `... already running at ...` (usually http://127.0.0.1:8800, or the next port up if 8800 is taken), and mention the Waterline app in Applications when it's installed. |
+
+- Provenance fields for `add`: `genre`, `topic`, `generated_by`, `model`, `prompt`, `created`, `source`, `notes` (each becomes `--field "value"`, with `_` written as `-`). Fields the user leaves out are recorded by the tool as "not kept"; pass only what the user gave.
+- Run options pass straight through: `rounds=12` → `--max-rounds 12`, `topk=5` → `--top-k 5`, `retries=3` → `--fact-retries 3`, `threshold=0.3` → `--threshold 0.3`.
+- Rounds: the user picks 3 to 20; with no `rounds=` the tool uses 10. A number outside 3-20: say so and ask for one inside it (the tool refuses it too).
+- A file that isn't `.txt` or `.md`: tell the user to save it as `.txt` and send the command again.
+- Use a 600000 ms timeout: a sample can run up to 20 rounds.
+- `STOPPED CLEANLY` in the output: pass on its reason; the same command continues from the checkpoint.
+- `Another bench run is in progress`: a run from the page, the terminal or another chat holds the lock. Say so and offer to run the command when it finishes; don't retry in a loop. After `add`, the sample is already added: the message names the command that runs it.
+
+## Sample text stays private
+
+Work on samples only through `./run.sh`, whose output is scores, counts and status. Sample text lives in `corpus/*.txt`, `results/outputs/`, `results/logs/`, `results/state/` and `results/tables/`; leave those unread (`.claude/settings.json` denies them). For a provenance field the user didn't give, the answer is "not kept", never a guess from the text.
+
+## Report
+
+Reply with a short table per sample: start → final score, rounds, passed / detector pass, numbers changed, names lost, junk, fact lock (rewritten / kept original), characters used, and pass held. Add a line only for something unusual: a stop, a no-op streak, a re-check that flipped, a provenance gap.
+
+## Saving
+
+Write nothing beyond what `./run.sh` itself writes: no memory, no notes, no `--note`, no docs, unless the user asks for it in that message.

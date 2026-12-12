@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="waterline-token" content="__WATERLINE_TOKEN__">
+<meta name="description" content="Waterline: the local page for the AI Evade Bench. Paste a sample, pick the rounds, and watch its Sapling score round by round.">
+<meta name="theme-color" content="#0a1114">
+<title>Waterline · AI Evade Bench</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/unbounded.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/onest.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/martian-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<script src="/mesh.js" defer></script>
+<script src="/app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#sample">Skip to the sample box</a>
+<canvas id="mesh" aria-hidden="true"></canvas>
+<div class="veil" aria-hidden="true"></div>
+
+<header class="bar" id="bar">
+  <div class="wrap bar-in">
+    <a class="brand" href="#top" aria-label="Waterline, back to the top">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M3 10.5c2.6-2.6 5.4-2.6 8 0s5.4 2.6 8 0 5.4-2.6 8 0" />
+        <path class="mark-line" d="M2 16.5h28" />
+        <path class="mark-low" d="M3 22.5c2.6-2.6 5.4-2.6 8 0s5.4 2.6 8 0 5.4-2.6 8 0" />
+      </svg>
+      <span class="brand-word">Waterline</span>
+      <span class="brand-sub">AI Evade Bench</span>
+    </a>
+    <nav class="nav" aria-label="Sections">
+      <a href="#run">Run</a>
+      <a href="#controls">Controls</a>
+      <a href="#samples">Samples</a>
+      <a href="#credits">Credits</a>
+    </nav>
+    <a class="pill" href="#credits" id="pill" aria-label="Sapling credits left today">
+      <span class="pill-dot" id="pill-dot"></span>
+      <span class="pill-k">Sapling</span>
+      <b id="pill-left">checking</b>
+      <span class="pill-u" id="pill-u">left today</span>
+    </a>
+  </div>
+</header>
+
+<div class="offline" id="offline" role="alert" hidden>
+  The bench server isn't answering. Reload this page. If it still doesn't answer, run <code>./run.sh ui</code> in Terminal to see why.
+</div>
+
+<main id="top">
+  <!-- 1. the box -->
+  <section class="hero" aria-labelledby="hero-h">
+    <div class="wrap hero-grid">
+      <div class="hero-copy" data-enter>
+        <h1 id="hero-h"><span class="h1-thin">How many rounds until it</span> <span class="h1-bold">reads human?</span></h1>
+        <p class="lede">Paste an AI-written sample. Waterline rewrites it round by round with the facts locked, scores each round on Sapling, and stops once it reads human. Then it counts what that cost.</p>
+      </div>
+
+      <form class="box" id="box" novalidate data-enter>
+        <span class="corners" aria-hidden="true"></span>
+        <div class="box-top">
+          <label class="box-label" for="sample">Sample</label>
+          <span class="box-meta" id="count" aria-live="polite">0 words</span>
+        </div>
+
+        <div class="drop" id="drop">
+          <textarea id="sample" name="sample" spellcheck="false" autocomplete="off"
+            placeholder="Paste a sample here, or drop a .txt or .md file anywhere on the page"></textarea>
+          <div class="file-chip" id="file-chip" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2.5h8l4.5 4.5v14.5h-12.5z"/><path d="M14 2.5v4.5h4.5"/><path d="M8.5 12.5h7M8.5 16h7"/></svg>
+            <span class="file-name" id="file-name"></span>
+            <span class="file-meta" id="file-meta"></span>
+            <button type="button" class="file-x" id="file-x" aria-label="Remove this file">Remove</button>
+          </div>
+          <div class="drop-over" aria-hidden="true"><span>Drop the file to add it</span></div>
+        </div>
+
+        <div class="box-row">
+          <div class="rounds" role="group" aria-labelledby="rounds-l">
+            <span class="rounds-l" id="rounds-l">Rounds</span>
+            <button type="button" class="step" data-step="-1" aria-label="One round fewer">&minus;</button>
+            <output class="rounds-n" id="rounds-n" aria-live="polite">10</output>
+            <button type="button" class="step" data-step="1" aria-label="One round more">+</button>
+            <input class="rounds-range" id="rounds-range" type="range" min="3" max="20" step="1" value="10" aria-label="Rounds, 3 to 20">
+          </div>
+          <label class="file-btn">
+            <input type="file" id="file" accept=".txt,.md,text/plain,text/markdown">
+            <span>Choose a file</span>
+          </label>
+          <button type="submit" class="btn btn-go" id="go">
+            <span id="go-label">Run the bench</span>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h13M11 5l5 5-5 5"/></svg>
+          </button>
+        </div>
+        <p class="rounds-hint">3 to 20 rounds. A sample stops early as soon as it reads human.</p>
+
+        <div class="more-row">
+          <details class="more">
+            <summary>About this sample <span>optional</span></summary>
+            <div class="fields">
+              <label>Model <input name="model" maxlength="300" placeholder="e.g. the chatbot and version"></label>
+              <label>Genre <input name="genre" maxlength="300" placeholder="e.g. report, essay, email"></label>
+              <label>Topic <input name="topic" maxlength="300"></label>
+              <label>Generated by <input name="generated_by" maxlength="300"></label>
+              <label>Created <input name="created" maxlength="100" placeholder="e.g. 2026-12-12"></label>
+              <label>Source <input name="source" maxlength="300" placeholder="e.g. generated for this bench"></label>
+              <label class="wide">Prompt <textarea name="prompt" rows="2" maxlength="50000"></textarea></label>
+              <label class="wide">Notes <input name="notes" maxlength="50000"></label>
+              <label>Sample name <input name="name" maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,39}" placeholder="next free S-number"></label>
+            </div>
+            <p class="fine">Anything left empty is recorded as "not kept", never guessed.</p>
+          </details>
+          <details class="more">
+            <summary>More run settings</summary>
+            <div class="fields">
+              <label>Sentences per round <input name="topk" type="number" min="1" max="20" placeholder="3"></label>
+              <label>Fact-lock retries <input name="retries" type="number" min="0" max="10" placeholder="2"></label>
+              <label>Human below <input name="threshold" type="number" min="0.05" max="0.95" step="0.05" placeholder="0.5"></label>
+              <label class="check"><input type="checkbox" name="norun"> Add it without running</label>
+            </div>
+          </details>
+        </div>
+        <p class="form-msg" id="form-msg" role="status" aria-live="polite"></p>
+      </form>
+
+      <aside class="rail" aria-label="Bench at a glance" data-enter>
+        <div class="rail-item">
+          <span class="k">Bench</span>
+          <b id="rail-state">Idle</b>
+          <span class="v" id="rail-state-sub">Ready for a sample</span>
+        </div>
+        <div class="rail-item">
+          <span class="k">Last result</span>
+          <b id="rail-last">None yet</b>
+          <span class="v" id="rail-last-sub"></span>
+        </div>
+        <div class="rail-item">
+          <span class="k" id="rail-quota-k">Sapling today</span>
+          <b id="rail-quota">Checking</b>
+          <span class="v" id="rail-quota-sub"></span>
+        </div>
+        <p class="rail-note">Sample text goes to corpus/ and to Sapling for scoring, with zero retention. This page never shows it back.</p>
+      </aside>
+    </div>
+    <a class="scroll-cue" href="#run" aria-label="Down to the live run"><span></span></a>
+  </section>
+
+  <!-- 2. live run -->
+  <section class="sec" id="run" aria-labelledby="run-h">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="idx" aria-hidden="true"></span>
+        <h2 id="run-h">Live run</h2>
+        <p class="sec-sub" id="run-sub">Each round shows up here as Sapling scores it.</p>
+      </div>
+
+      <div class="live panel" id="live">
+        <div class="live-top">
+          <span class="badge" id="live-badge" data-tone="idle">Idle</span>
+          <h3 class="live-title" id="live-title">No run yet</h3>
+          <code class="live-cmd" id="live-cmd"></code>
+          <button type="button" class="btn btn-stop" id="stop" hidden>Stop the run</button>
+        </div>
+
+        <div class="live-grid">
+          <div class="readout">
+            <span class="k">AI score</span>
+            <div class="score" id="score" data-tone="idle"><span id="score-n">--</span><small>%</small></div>
+            <span class="v" id="score-sub">Human below 50%</span>
+            <p class="status" id="status" aria-live="polite">Paste a sample above and press Run the bench.</p>
+          </div>
+          <div class="chart-wrap">
+            <svg class="chart" id="chart" viewBox="0 0 640 280" role="img" aria-label="AI score by round"></svg>
+          </div>
+        </div>
+
+        <dl class="stats">
+          <div><dt>Round</dt><dd id="st-round">--</dd></div>
+          <div><dt>Characters used</dt><dd id="st-chars">--</dd></div>
+          <div><dt>Time</dt><dd id="st-time">--</dd></div>
+          <div><dt>Fact lock</dt><dd id="st-lock">--</dd></div>
+          <div><dt>Content damage</dt><dd id="st-damage">--</dd></div>
+        </dl>
+
+        <ul class="run-list" id="run-list" aria-label="This run"></ul>
+
+        <details class="log">
+          <summary>Run log <span>scores and counts only</span></summary>
+          <pre id="log" tabindex="0"></pre>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. controls -->
+  <section class="sec" id="controls" aria-labelledby="controls-h">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="idx" aria-hidden="true"></span>
+        <h2 id="controls-h">Controls</h2>
+        <p class="sec-sub">Each button runs the same command as <code>/bench</code> in the chat. Runs use the rounds you picked: <b class="rounds-echo">10</b>.</p>
+      </div>
+      <div class="cmds">
+        <button type="button" class="cmd" data-job="plain">
+          <span class="cmd-i">01</span>
+          <span class="cmd-t">Run everything new</span>
+          <span class="cmd-d">Runs every sample that hasn't run yet, then the re-checks that are due, then the summary.</span>
+          <code>/bench</code>
+        </button>
+        <button type="button" class="cmd" data-job="recheck">
+          <span class="cmd-i">02</span>
+          <span class="cmd-t">Re-check passed results</span>
+          <span class="cmd-d">Scores every passed output again now, to see whether the pass held.</span>
+          <code>/bench recheck</code>
+        </button>
+        <button type="button" class="cmd" data-quick="summary">
+          <span class="cmd-i">03</span>
+          <span class="cmd-t">Show the summary</span>
+          <span class="cmd-d">Every sample's result in one table. No Sapling calls.</span>
+          <code>/bench summary</code>
+        </button>
+        <button type="button" class="cmd" data-quick="estimate">
+          <span class="cmd-i">04</span>
+          <span class="cmd-t">Estimate the cost</span>
+          <span class="cmd-d">Worst-case characters per sample at the rounds you picked. No Sapling calls.</span>
+          <code>/bench estimate</code>
+        </button>
+        <button type="button" class="cmd" data-quick="status">
+          <span class="cmd-i">05</span>
+          <span class="cmd-t">Check Sapling status</span>
+          <span class="cmd-d">Your real allowance and when it resets. Free to check.</span>
+          <code>/bench status</code>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. samples -->
+  <section class="sec" id="samples" aria-labelledby="samples-h">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="idx" aria-hidden="true"></span>
+        <h2 id="samples-h">Samples</h2>
+        <p class="sec-sub">Scores and counts only. The text stays in corpus/ and results/outputs/.</p>
+      </div>
+      <div class="cards" id="cards"></div>
+      <p class="empty" id="cards-empty" hidden>No samples yet. Paste one in the box at the top.</p>
+    </div>
+  </section>
+
+  <!-- 5. credits -->
+  <section class="sec" id="credits" aria-labelledby="credits-h">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="idx" aria-hidden="true"></span>
+        <h2 id="credits-h">Sapling credits</h2>
+        <p class="sec-sub">Read from Sapling's account status, which isn't billed.</p>
+      </div>
+      <div class="meters">
+        <div class="meter panel">
+          <span class="k">Left today</span>
+          <b class="meter-n" id="m-day">--</b>
+          <span class="meter-u">characters</span>
+          <div class="meter-bar"><i id="m-day-bar"></i></div>
+          <p class="v" id="m-day-sub"></p>
+        </div>
+        <div class="meter panel">
+          <span class="k">Left this month</span>
+          <b class="meter-n" id="m-month">--</b>
+          <span class="meter-u">characters</span>
+          <div class="meter-bar"><i id="m-month-bar"></i></div>
+          <p class="v" id="m-month-sub"></p>
+        </div>
+        <div class="meter panel meter-side">
+          <span class="k">What that buys</span>
+          <b class="meter-n meter-n-sm" id="m-runs">--</b>
+          <p class="v" id="m-runs-sub">Worst-case runs of an average sample, at the rounds you picked.</p>
+          <button type="button" class="btn btn-line" id="m-refresh">Check again</button>
+          <p class="fine" id="m-checked"></p>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-in">
+    <span class="foot-brand">Waterline <span>· AI Evade Bench</span></span>
+    <span>Only this Mac can open this page (127.0.0.1).</span>
+    <span>To close it, press Ctrl+C in its Terminal window.</span>
+  </div>
+</footer>
+
+<dialog class="sheet" id="sheet" aria-labelledby="sheet-h">
+  <div class="sheet-head">
+    <div>
+      <h3 id="sheet-h">Output</h3>
+      <code id="sheet-cmd"></code>
+    </div>
+    <button type="button" class="btn btn-line" id="sheet-x">Close</button>
+  </div>
+  <div class="sheet-body" id="sheet-body"></div>
+</dialog>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+</body>
+</html>

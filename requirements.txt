@@ -1,0 +1,9 @@
+# bench.py (the versions it was built and tested with, or newer)
+httpx>=0.28
+torch>=2.4
+transformers>=5.0
+sentencepiece>=0.2
+texthumanizer==1.1.3   # the paraphrase model, its prompt and term masking come from this version
+matplotlib>=3.8        # charts for --table
+wordfreq>=3.1          # optional: a better word list for the junk check
+# ui.py (the Waterline page) needs only the Python standard library

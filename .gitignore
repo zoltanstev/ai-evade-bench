@@ -1,0 +1,14 @@
+# Private: samples, results and the API key stay on your computer
+.env
+.env.*
+corpus/*
+!corpus/.gitkeep
+results/
+
+# Local environment
+venv/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+.claude/settings.local.json

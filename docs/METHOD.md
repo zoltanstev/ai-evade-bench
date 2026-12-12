@@ -1,0 +1,155 @@
+# AI Evade Bench: method
+
+This is the full description of what the bench does and records. The [README](../README.md) is the short version.
+
+## What it measures
+
+For each AI-generated sample in `corpus/`:
+
+1. **Rounds, quota and time to reversal**: how many rewrite rounds, how many Sapling characters and how many seconds it takes before Sapling's detector scores the text as human (`ai_prob` below the threshold, 0.5 by default).
+2. **Content cost**: numbers changed, proper nouns lost and junk inserted along the way. A reversal that damages content is recorded as `passed = no` even when the detector says human (`detector_pass = yes`).
+3. **How long the pass holds**: the passed text is scored again right away (`--stability-repeats`, default 2), then again on later days with `--recheck`. `results/stability.csv` holds every check, and `--summary` reports when each pass flipped back to AI, or how long it has held. If a pass flips, `detector_version` shows whether Sapling shipped a new detector or the same version changed its answer.
+
+Every run is logged exactly as measured, including runs where the score doesn't fall.
+
+## Corpus rule
+
+Every file in `corpus/` is AI-generated text made for the test, with an entry in `corpus/provenance.json` (model, prompt, genre, date, sha256). `./run.sh add` (or the page) writes that entry. A file with no entry is skipped and flagged. A file whose model or prompt is blank, or recorded as `not kept`, still runs, with `provenance_complete = partial` in the CSV. A gap is recorded as a gap and never filled with a guess. For a prompt someone else wrote, `source` records where it came from.
+
+## Per-sample sequence
+
+| Step | What happens | Sapling cost |
+|---|---|---|
+| Round 0 | Score the original text, with sentence scores | 1 x text length |
+| Round 1 | Rewrite the whole document with the T5 paraphraser (`humarin/chatgpt_paraphraser_on_T5_base`) through the fact lock, diversity 0.7, then score again | 1 x text length |
+| Round 2..N | Take the latest sentence scores, rewrite the `--top-k` (default 3) highest-probability sentences (diversity 0.9, same fact lock), splice them back in at Sapling's offsets, score again. If Sapling returned no sentence scores, rewrite the whole document again instead and log `sent_mode = doc_only` | 1 x text length |
+| No-op | If a rewrite returns the text unchanged (for example because the fact lock refused every rewritten sentence), the attempt is logged with `rewriter_noop = true`, isn't counted as a round, and isn't scored (the score can't change). Three no-ops in a row stop the sample with a note | 0 |
+| Stop | When `ai_prob` < threshold, or after `--max-rounds` counted rounds (default 10, allowed 3 to 20). A sample stops as soon as it passes, so the cap only costs anything on samples that don't | |
+| Stability | If it passed: score the same final text `--stability-repeats` times | 1 x text length each |
+| Later | A plain `./run.sh` re-checks every passed output whose last check is 20 hours old or more; `./run.sh --recheck` re-checks all of them now | 1 x text length each |
+
+**Every score is fresh.** Sapling caches results on identical text for 3 days and returns the cached score, unbilled, when the same text is sent again. Every request is sent with `zero_retention`, which skips that cache (and means Sapling doesn't keep the text), so stability re-scores and re-checks are real scores. Sapling's score is deterministic for identical text, so a re-check can only change if Sapling changes its detector; `detector_version` shows when that happens.
+
+Every step is written to `results/logs/<sample>__<run_id>.jsonl`, including the sentences that were rewritten (before and after, with the probability that picked them), the score after each round, the characters charged and the detector version. The final text is saved to `results/outputs/<sample>__<run_id>.txt`. With the same `--seed`, model and inputs, the rewrites repeat.
+
+Each log starts with a `config` record (rewriter, model, device, CUDA/MPS availability, batch size, seed, max rounds, top-k, threshold, fact-lock settings, corpus sha256). Each round records `word_change_share` (share of words the rewrite changed), `rewriter_noop`, `fact_lock` (sentences rewritten on the first try or after a retry, sentences kept in their original wording, and refusals of each kind), and phase timings: `model_load_s`, `generate_calls`, `generate_s`, `rewrite_s` and `api_s`. The final record has run totals, including `fact_lock_totals`. The T5 model loads in the background while the round-0 API call is in flight.
+
+## The rewriter: fact-locked
+
+The rewriter may change wording. It may not change facts, and nothing in it adds mistakes, typos or noise on purpose: the only step that changes words is the T5 paraphrase, and every other step either protects or refuses. There is no unlocked mode. The rewriter refuses to rewrite until the bench has given it the original sample, and the facts are always taken from the original, never from a later rewrite.
+
+What counts as a fact is defined once, in the facts section of `bench.py`, and the same definitions are used for the damage check (see Content checks). So the lock protects exactly what the bench measures.
+
+Per sentence:
+
+1. **Shield.** texthumanizer's protected terms (citations, DOIs, URLs, years, percentages, units, abbreviations, figure and table references) are swapped for placeholder tokens before T5 sees the sentence and put back afterwards. Numbers and names are not swapped for tokens: on test text, T5 garbled extra placeholder tokens and copied real numbers and names more reliably, and shielding every number and name cut the share of sentences rewritten from 83% to 43%, with zero damage either way. Step 2 is what guarantees the facts.
+2. **Check.** The rewritten sentence is refused if it has a different count of any number or number word than the sentence it replaces; is missing a protected name the sentence had; adds a new name (a capitalized mid-sentence word the sentence didn't have); has leftover placeholder or prompt tokens; has a non-word or a new sentence fragment (same rules as `junk_fragments`); or is unchanged.
+3. **Retry.** A refused sentence is generated again, up to `--fact-retries` more times (default 2).
+4. **Keep.** A sentence that is still refused keeps its original wording and is counted as `kept_original`.
+
+The cost of the lock is that some sentences aren't rewritten, so the score may fall less or take more rounds. That is the measured result for a rewriter that keeps the facts. Run tables show, per round, how many sentences were rewritten and how many kept their original wording, and the totals line shows refusals by reason.
+
+Kept from texthumanizer 1.1.3: the model, the prompt `paraphrase: {sentence} </s>`, its term masking (step 1), its sentence splitting, sentences under 4 words left alone, sampling at temperature 0.6+0.6d, top-k int(30+70d) and top-p 0.85+0.10d, a per-sentence length cap of min(256, max(20, 3 x words)) new tokens, and its cleanup. Like texthumanizer, it joins sentences with spaces, so whole-document rewrites drop line breaks.
+
+Changed from texthumanizer, besides the lock: the text is split into sentences before masking (so a sentence that starts with a masked year or abbreviation is still its own sentence); the model is called as the seq2seq model it is (texthumanizer's own call builds a pipeline with no task, which under transformers 5 runs T5 as a text-continuation model and returns each sentence nearly unchanged with junk appended); it runs on the Apple GPU (MPS) or CUDA when available (`--device`), with sentences batched into fewer `generate()` calls (`--batch-size`, default 32). Generation is sampled, so the exact text depends on seed, device, batch size and fact retries; all are logged, and a fixed combination repeats.
+
+## Content checks
+
+These definitions live in the facts section of `bench.py` and are shared with the fact lock.
+
+- **numbers_changed**: count of numbers in the original (years, figures, percentages) that no longer appear the same number of times in the output. The log also lists numbers that were added.
+- **names_lost**: proper nouns from the original (capitalized words that appear at least once mid-sentence) that no longer appear anywhere in the output.
+- **junk_fragments**: text the rewriter inserted that isn't prose: leftover masking or prompt tokens (`__YEAR0001__`, `paraphrase:`, `</s>`); non-words, meaning words in neither the original, the system dictionary nor the common-English list (wordfreq Zipf frequency 3.0 or higher), allowing common suffixes; new sentence fragments (2 words or fewer, or starting lowercase) not present in the original; and newly duplicated sentences. Rare real words can still be flagged, so the log lists every flagged item for human review.
+
+Numbers include written-out number words (two to twenty, tens, hundred, thousand, million, billion, dozen, half, twice, double, triple; "one" is left out because it is usually a pronoun). Hyphenated number words are counted part by part, so "twenty-five" counts as twenty and five, and "three tectonic plates" becoming "the tectonic plate" counts as a changed number. `passed = yes` requires the detector pass and zero numbers changed, zero names lost and zero junk.
+
+## Per-round table and plot
+
+`./run.sh --table S1` renders the latest S1 run (or `--table <run_id>` for a specific run, or `--table` for all of them) from its log, as `results/tables/<run>.md` and `results/plots/<run>.png`. A table is also printed at the end of every run.
+
+| column | meaning |
+|---|---|
+| round | 0 = original; 1..N = counted rounds; `noop` = attempt that changed nothing; `stability` = re-score after a pass |
+| ai_prob / class | Sapling score after that round, and human or ai at the threshold |
+| what was rewritten | whole document or which sentences (and the probabilities that picked them), share of words changed, unchanged rewrites |
+| chars / cum. chars | characters Sapling charged for that round, and the running total |
+| load s / gen calls / gen s / rewrite s / API s | phase timings for that round |
+
+Under the table: the content check on the final output, and run totals. The plot shows ai_prob by round, with the threshold line, and cumulative characters by round.
+
+## Privacy of sample text
+
+Samples can be private, so the tool keeps their text off the screen:
+
+- **Nothing printed contains sample text.** Runs, tables, `--summary`, `--estimate` and `--status` show scores, counts and status only. When a run damages content, the screen says how many numbers, names and junk items were affected; which ones is recorded only in the run log's `final` record. Saved tables follow the same rule.
+- **Where the text lives:** `corpus/*.txt` (originals), `results/outputs/` (final texts), `results/logs/` (every rewritten sentence, before and after, and the damage lists) and `results/state/` (checkpoints during a run). All of it stays on your computer, and `.gitignore` keeps it out of git.
+- **For Claude Code users:** `.claude/settings.json` denies Claude's file reads of those places and edits of the samples and outputs, in every permission mode. It is a strong guard, not an absolute one: a shell command could still read a file, so it relies on the assistant also keeping to the rule.
+
+## Normal-writing verdict
+
+The bench supplies the rounds, the cost (characters and seconds) and the content damage (numbers, names, junk) for each sample. Whether the output still reads as normal writing is a human verdict, recorded per sample in the `human_review` column after reading the file in `results/outputs/`. The bench only appends rows: `human_review` is filled in by hand, and `notes` is set with `./run.sh --note <run_id> "text"`, which changes only that cell. When new columns are added, the CSV is migrated once with the new columns blank, and a `results.csv.bak-*` copy is kept.
+
+## Quota handling
+
+Before running, the bench reads the key's real allowance from `/api/v1/account/status` (not billed). It checks that each sample's worst-case cost fits before starting it, and that each scoring fits before sending it. It stops cleanly on 402 (allowance used up) and on long 429 waits, and sleeps and retries on waits of 5 minutes or less. Progress inside a sample is saved to `results/state/` and picked up on the next run. Finished samples are skipped.
+
+Sapling's documented free trial is 50,000 characters a day and 250,000 a month; paid plans are far larger. On a small allowance, plan each day:
+
+- A scoring costs one text length: about 6,800 characters for a 1,000-word sample. A sample's own run can use up to about 42,500 characters at 3 rounds (6 scorings) and about 88,000 at the default 10 rounds (13 scorings), with a margin for rewrites growing the text.
+- Re-checks come out of the same allowance as new samples. `./run.sh --recheck --char-budget N` caps what they may spend, and `--recheck --only S2 S3` limits which outputs are scored again. A re-check that doesn't fit stops cleanly rather than overrunning.
+- `./run.sh --status` shows what is left before you choose; `./run.sh --estimate` shows each sample's worst case.
+
+## Running it
+
+`./setup.sh` sets everything up (see the README). To enter or change the key by hand, without it appearing on a command line or in shell history:
+
+```bash
+umask 077
+read -rs -p "Sapling key: " K; echo
+printf 'SAPLING_API_KEY=%s\n' "$K" > .env
+unset K
+ls -l .env   # expect -rw-------
+```
+
+Then:
+
+```bash
+./run.sh add my-sample.txt --model "..." --prompt "..."   # add a sample and run it
+./run.sh                   # run every new sample, then the re-checks that are due, then the summary
+./run.sh --status          # real allowance and reset time (not billed)
+./run.sh --estimate        # worst-case cost per sample (no API calls)
+./run.sh --only S1         # run one sample
+./run.sh --only S1 --rerun # run a sample again (new row, new output file)
+./run.sh --table S1        # per-round table + plot of the latest S1 run (no API calls)
+./run.sh --summary         # rounds, start->final score, cost, seconds, content damage, pass held
+./run.sh --recheck         # re-check every passed output now
+```
+
+`add` copies the file (`.txt` or `.md`) into `corpus/` as the next free S-number, records its fingerprint and provenance, and runs it. Provenance fields: `--genre`, `--topic`, `--generated-by`, `--model`, `--prompt`, `--created`, `--source`, `--notes`; any left out are recorded as "not kept". `--name` picks the sample name (up to 40 letters, digits, `-` or `_`, starting with a letter or digit, no `__`, which separates sample and run in file names), and `--no-run` adds without running. A file already in the corpus (same fingerprint) is refused.
+
+Pick the rounds with `--max-rounds N` (3 to 20; 10 if you don't).
+
+A stop (Ctrl+C, or Stop on the page) finishes the step in progress and stops before the next Sapling call; the run is checkpointed, and the same command, or Resume on the page, continues it. A resumed run keeps the settings it started with (rounds, top-k, threshold, re-scores, fact retries), so the pass rule never changes partway through a run. A second Ctrl+C stops at once, but never in the middle of writing a checkpoint, a results row or a log line: checkpoints are written aside and swapped in, so a stop can't leave half a file. The page sends one stop per run; if the run hasn't stopped 60 seconds later it asks again, at 75 seconds it sends SIGTERM, and at 85 seconds it ends the run. A run whose results row was written but whose checkpoint wasn't cleared isn't recorded a second time. Closing the Terminal window during a `./run.sh` run counts as a second Ctrl+C. Waits between retries (up to 5 minutes on a 429 or 503) end at once on a stop.
+
+## Waterline: the local page
+
+Open it any of these ways:
+
+- `./run.sh ui`, or double-click `Open Waterline.command` in Finder: opens http://127.0.0.1:8800 in your browser.
+- On a Mac, after `mac/install.sh`: the Waterline app in Applications, or http://127.0.0.1:8800 bookmarked in any browser, with nothing to start first.
+
+`mac/install.sh` (run once) builds the app with Apple's command line tools (`xcode-select --install` if they're missing) and adds a login item: macOS holds port 8800 and starts the page server (`ui.py --launchd`) the moment the app or a browser asks for the page. An open page keeps the server running. Once nothing has been open for 10 minutes and no run is going, it quits by itself, and the next visit starts it again; after a long run with no page open, that means soon after the run ends. (A page whose connection dropped meanwhile, such as a tab the browser put to sleep, shows a Reload banner.) It never runs anything on a timer and never starts a run by itself. Quitting the app while a run is going asks first: let it finish (it keeps going without the window; open Waterline again to see it) or stop it (checkpointed; Resume continues it). Closing a browser tab never stops a run. Logging out or restarting stops a run at its next safe point, checkpointed. In System Settings > General > Login Items, the login item shows under Allow in the Background, probably as Python; switching it off there is the same as not installing it. `mac/uninstall.sh` takes the login item and the app away. Run `mac/install.sh` again after moving the folder; it refuses to replace anything while a run is going.
+
+Without the install, `./run.sh ui` starts the page itself: keep the Terminal window open while you use it. Closing it stops the page, and a run in progress stops at its next safe point (checkpointed; Resume continues it). If the server dies some other way, the run notices within a few seconds and stops the same way. The server picks 8800, or the next free port up to 8809; the Terminal window says which.
+
+- The box: paste a sample or drop a `.txt` / `.md` file, pick the rounds (3 to 20, default 10), press Run the bench. It is added to the corpus exactly like `./run.sh add`, then run. Optional provenance fields and the other run settings are under the box.
+- Live run: each round's score as Sapling returns it, the fact-lock counts, characters used, time, and a Stop button.
+- Controls: one button per command (run everything new, re-check, summary, estimate, Sapling status). Each runs `bench.py`, so the page and the terminal always agree.
+- Samples: one card per sample with its start and final score, rounds, cost, damage, whether the pass held, and Run / Run it again / Round table.
+- Sapling credits: what's left today and this month, from the account status call, which isn't billed.
+
+Privacy: the page sends sample text in and never shows it back. Everything it displays comes from bench.py's counts-only output and the scores and counts in the run logs, read field by field. Only this computer can open it: the server listens on 127.0.0.1, checks the Host header, and every button press carries a token the server put in the page; data requests from other websites are refused. The key stays in `.env`. One run at a time across the page, the terminal and the chat (a lock file, `results/.run.lock`). Adding a sample doesn't wait for a run: adds take their own lock (`results/.add.lock`), so two adds at once can't pick the same S-number, and an add that would start a run while another run is going adds the sample and says so.
+
+## Claude Code (optional)
+
+In Claude Code, opened in this folder, `/bench` runs the same commands from the chat: `/bench`, `/bench add ~/Downloads/S3.txt model=... prompt=...`, `/bench S3`, `/bench status`, `/bench summary`, `/bench table S3`, `/bench ui`. The skill is `.claude/skills/bench/SKILL.md`; it reports the numbers and leaves the sample text unread. Nothing else in the bench needs it.
