@@ -514,7 +514,8 @@ h2 { margin: 0; font: 300 clamp(1.8rem, 3.2vw, 3rem)/1.05 var(--f-display); text
 @keyframes sheetin { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 .sheet-head { display: flex; align-items: flex-start; gap: 16px; padding: 20px 22px; border-bottom: 1px solid var(--line); }
 .sheet-head h3 { margin: 0 0 8px; font: 500 20px/1.2 var(--f-display); }
-.sheet-head code { color: var(--lime-dim); }
+.sheet-head > div { min-width: 0; }   /* a long file name wraps instead of widening the sheet */
+.sheet-head code { display: block; color: var(--lime-dim); overflow-wrap: anywhere; }
 .sheet-head .btn { margin-left: auto; min-height: 44px; }
 .sheet-body { padding: 18px 22px 24px; overflow: auto; max-height: calc(100vh - 190px); }
 .sheet pre { max-height: none; }
@@ -525,6 +526,34 @@ h2 { margin: 0; font: 300 clamp(1.8rem, 3.2vw, 3rem)/1.05 var(--f-display); text
 .sheet td .t-human { color: var(--human); }
 .sheet td .t-ai { color: var(--ai); }
 .sheet .fine { margin-top: 14px; }
+
+/* Open final text: a small menu (a .txt file, or on this page), and the text in the sheet */
+.has-menu::after {
+  content: ""; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg); transition: transform 0.2s var(--ease);
+}
+.has-menu[aria-expanded="true"]::after { transform: translateY(1px) rotate(225deg); }
+.open-menu {
+  position: fixed; z-index: 40; display: grid; gap: 2px; width: 270px; padding: 6px;
+  border: 1px solid var(--line-2); border-radius: var(--r); background: var(--bg-2);
+  box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.85);
+}
+.open-menu[hidden] { display: none; }
+.open-menu button {
+  display: grid; gap: 4px; min-height: 44px; padding: 10px 12px; border: 0; border-radius: var(--r);
+  background: transparent; color: var(--ink); text-align: left; cursor: pointer; transition: background 0.15s;
+}
+.open-menu button:hover, .open-menu button:focus-visible { background: rgba(214, 240, 140, 0.09); outline: none; }
+.open-menu button:focus-visible { box-shadow: inset 0 0 0 1px var(--lime-dim); }
+.open-menu b { font: 500 14.5px/1.2 var(--f-body); }
+.open-menu span { font: 400 11.5px/1.35 var(--f-mono); color: var(--muted); }
+.final-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.final-meta { font: 400 12px/1.4 var(--f-mono); color: var(--muted); }
+.final-bar .btn { margin-left: auto; min-height: 44px; padding: 0 16px; font-size: 11px; }
+.sheet pre.final-text {
+  max-width: 72ch; padding: 0; border: 0; background: transparent; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: 400 16px/1.7 var(--f-body); font-stretch: normal; color: var(--ink);
+}
 
 .toasts { position: fixed; right: 20px; bottom: 20px; z-index: 50; display: grid; gap: 10px; width: min(380px, calc(100vw - 40px)); }
 .toast {

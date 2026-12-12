@@ -1,5 +1,6 @@
 /* Waterline page logic. Talks only to the local bench server (ui.py). Every number here comes
-   from bench.py's counts-only output; sample text is sent in and never comes back. */
+   from bench.py's counts-only output; sample text is sent in and comes back only as a final text
+   the person opens with "On this page". */
 (() => {
   'use strict';
   const $ = (s, r = document) => r.querySelector(s);
@@ -842,7 +843,11 @@
       if (!last || s.paused) mk('btn-soft', s.paused ? 'Resume it' : 'Run it', 'run');
       else mk('btn-soft', 'Run it again', 'rerun');
       if (last || s.paused) mk('btn-line', 'Round table', 'table');
-      if (s.output) mk('btn-line', 'Open final text', 'open');
+      if (s.output) {
+        const b = mk('btn-line has-menu', 'Open final text', 'open');
+        b.setAttribute('aria-haspopup', 'menu');
+        b.setAttribute('aria-expanded', 'false');
+      }
       acts.querySelectorAll('[data-act="run"], [data-act="rerun"]').forEach((b) => { b.disabled = S.busy; });
       card.append(acts);
       box.append(card);
@@ -880,7 +885,7 @@
     if (!b) return;
     const name = b.closest('.card').dataset.sample;
     if (b.dataset.act === 'table') openTable(name);
-    else if (b.dataset.act === 'open') openFinal(name, b);
+    else if (b.dataset.act === 'open') showOpenMenu(name, b);
     else startJob(b.dataset.act, name);
   });
 
@@ -914,11 +919,95 @@
     $('#sheet-body').replaceChildren(...body);
     if (!sheet.open) sheet.showModal();
   }
-  $('#sheet-x').addEventListener('click', () => sheet.close());
-  sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
+  // closing clears the sheet, so a final text shown in it goes with it (the close event alone can come late)
+  function closeSheet() { sheet.close(); $('#sheet-body').replaceChildren(); }
+  $('#sheet-x').addEventListener('click', closeSheet);
+  sheet.addEventListener('click', (e) => { if (e.target === sheet) closeSheet(); });
+  sheet.addEventListener('cancel', () => $('#sheet-body').replaceChildren());   // Escape
+  sheet.addEventListener('close', () => { if (!sheet.open) $('#sheet-body').replaceChildren(); });
+
+  // ---------------------------------------------------------------- Open final text: a .txt file, or on this page
+  const IS_MAC = /Mac/.test(navigator.userAgent);
+  const openMenu = $('#open-menu');
+  let menuFor = null;   // { name, btn } while the menu is open
+  $('#open-menu-app').textContent = IS_MAC ? 'Opens in TextEdit, read-only' : 'Opens in your text editor, read-only';
+
+  function closeOpenMenu(focusBack) {
+    if (!menuFor) return;
+    openMenu.hidden = true;
+    menuFor.btn.setAttribute('aria-expanded', 'false');
+    if (focusBack) menuFor.btn.focus();
+    menuFor = null;
+  }
+  function showOpenMenu(name, btn) {
+    const again = menuFor && menuFor.btn === btn;
+    closeOpenMenu(false);
+    if (again) return;   // a second press closes it
+    menuFor = { name, btn };
+    btn.setAttribute('aria-expanded', 'true');
+    openMenu.hidden = false;
+    const r = btn.getBoundingClientRect(), w = openMenu.offsetWidth, h = openMenu.offsetHeight;
+    const below = r.bottom + 6 + h <= innerHeight || r.top - 6 - h < 0;
+    openMenu.style.left = `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`;
+    openMenu.style.top = `${below ? r.bottom + 6 : r.top - 6 - h}px`;
+    openMenu.querySelector('button').focus();
+  }
+  openMenu.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-how]');
+    if (!b || !menuFor) return;
+    const { name, btn } = menuFor;
+    closeOpenMenu(false);
+    if (b.dataset.how === 'page') showFinal(name, btn);
+    else openFinal(name, btn);
+  });
+  openMenu.addEventListener('keydown', (e) => {
+    const items = $$('button', openMenu);
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'Escape') { e.preventDefault(); closeOpenMenu(true); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+    } else if (e.key === 'Tab') closeOpenMenu(false);
+  });
+  document.addEventListener('click', (e) => {
+    if (menuFor && !openMenu.contains(e.target) && !menuFor.btn.contains(e.target)) closeOpenMenu(false);
+  });
+  window.addEventListener('scroll', () => closeOpenMenu(false), { passive: true });
+  window.addEventListener('resize', () => closeOpenMenu(false));
+
+  async function showFinal(name, btn) {
+    // the one place the page shows sample text: a final text the person asked to read here
+    if (btn) btn.disabled = true;
+    try {
+      const r = await api('/api/final', { sample: name });
+      const pre = el('pre', 'final-text', r.text);
+      pre.tabIndex = 0;
+      const copy = el('button', 'btn btn-line', 'Copy text');
+      copy.type = 'button';
+      copy.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(r.text);
+          toast('Copied', `${name}'s final text is on the clipboard.`, 'pass');
+        } catch (e) {   // no clipboard access: select it for the keyboard instead
+          const range = document.createRange();
+          range.selectNodeContents(pre);
+          getSelection().removeAllRanges();
+          getSelection().addRange(range);
+          toast('Text selected', `Press ${IS_MAC ? '\u2318C' : 'Ctrl+C'} to copy it.`, '');
+        }
+      });
+      const bar = el('div', 'final-bar');
+      bar.append(el('span', 'final-meta', `${plural(r.words, 'word')} · ${fmtN(r.chars)} characters · read-only`), copy);
+      openSheet(`${name}'s final text`, r.file, [bar, pre]);
+    } catch (e) {
+      toast("Couldn't show the final text", e.message, 'bad');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
 
   async function openFinal(name, btn) {
-    // the server opens the saved file in TextEdit; the text itself never comes to the page
+    // the server opens the saved file in TextEdit; only its name comes back
     if (btn) btn.disabled = true;
     try {
       const r = await api('/api/open', { sample: name });
@@ -929,7 +1018,7 @@
       if (btn) btn.disabled = false;
     }
   }
-  $('#open-final').addEventListener('click', (e) => openFinal(e.currentTarget.dataset.sample, e.currentTarget));
+  $('#open-final').addEventListener('click', (e) => showOpenMenu(e.currentTarget.dataset.sample, e.currentTarget));
 
   async function runQuick(action, sample, btn) {
     if (btn) { btn.disabled = true; btn.classList.add('is-busy'); }
@@ -985,7 +1074,7 @@
     save.type = 'button';
     save.style.marginTop = '16px';
     save.addEventListener('click', () => runQuick('table', name, save));
-    const fine = el('p', 'fine', `Run ${h.run || ''}. Pass line ${linePct(th)}%. Save it as files runs /bench table ${name}, which writes the table and a plot into results/. The rewritten sentences stay in the run log; this page never shows them.`);
+    const fine = el('p', 'fine', `Run ${h.run || ''}. Pass line ${linePct(th)}%. Save it as files runs /bench table ${name}, which writes the table and a plot into results/. This table shows scores and counts only; the text itself is under Open final text.`);
     const wrap = el('div');
     wrap.style.overflowX = 'auto';
     wrap.append(table);

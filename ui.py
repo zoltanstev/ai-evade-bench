@@ -14,10 +14,10 @@ must carry the random token this server wrote into the page when it served it (s
 website open in the same browser can't press the buttons).
 
 Privacy: sample text comes in (pasted or dropped) and bench.add_bytes writes it to corpus/.
-Nothing this server sends back contains sample text: bench.py's output is scores, counts and
-status, and the round history is read from the run logs field by field, numbers only.
-"Open final text" hands the saved file to TextEdit (xdg-open on Linux); its text never goes
-through the page.
+What this server sends back is scores, counts and status: bench.py's output, and the round
+history read from the run logs field by field, numbers only. The one exception is a final text
+the person asks to read: "Open final text" either hands the saved file to TextEdit (xdg-open on
+Linux) or, with "On this page", sends that one text to the page (/api/final, token required).
 The Sapling key stays in .env and is only ever sent to Sapling.
 """
 import argparse
@@ -641,13 +641,26 @@ def _output_path(rel):
     return p
 
 
-def open_final_text(name):
-    """Open the final text of the sample's latest finished run in TextEdit. Only the file's name
-    comes back; the text goes from the file to the editor and never through the page."""
+def _final_file(name):
+    """The final text of the sample's latest finished run, or Refused."""
     rows = [r for r in bench.read_rows(bench.CSV_PATH) if r.get("sample") == name]
     p = _output_path(rows[-1].get("output_file")) if rows else None
     if p is None:
         raise Refused(f"{name} has no final text yet. It's saved when a run finishes.")
+    return p
+
+
+def final_text(name):
+    """The final text itself, for "On this page". Only ever sent when the person asks for it."""
+    p = _final_file(name)
+    text = p.read_text(encoding="utf-8", errors="replace")
+    return {"file": f"results/outputs/{p.name}", "text": text, "words": len(text.split()), "chars": len(text)}
+
+
+def open_final_text(name):
+    """Open the final text of the sample's latest finished run in TextEdit. Only the file's name
+    comes back; the text goes from the file to the editor."""
+    p = _final_file(name)
     shown = f"results/outputs/{p.name}"
     try:   # read-only, so an edit in the editor can't change the recorded result (re-checks score this file)
         p.chmod(p.stat().st_mode & ~0o222)
@@ -846,6 +859,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, **run_quick(action, sample, flags)})
             if url.path == "/api/stop":
                 return self._json({"ok": True, "sent": stop_job()})
+            if url.path == "/api/final":
+                return self._json({"ok": True, **final_text(_known_sample(body.get("sample")))})
             if url.path == "/api/open":
                 return self._json({"ok": True, **open_final_text(_known_sample(body.get("sample")))})
             raise Refused("Not found.", HTTPStatus.NOT_FOUND)

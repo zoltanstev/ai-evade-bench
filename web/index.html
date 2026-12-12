@@ -141,7 +141,7 @@
           <b id="rail-quota">Checking</b>
           <span class="v" id="rail-quota-sub"></span>
         </div>
-        <p class="rail-note">Sample text goes to corpus/ and to Sapling for scoring, with zero retention. This page never shows it back.</p>
+        <p class="rail-note">Sample text goes to corpus/ and to Sapling for scoring, with zero retention. This page shows a final text only when you open it here.</p>
       </aside>
     </div>
     <a class="scroll-cue" href="#run" aria-label="Down to the live run"><span></span></a>
@@ -170,7 +170,7 @@
             <div class="score" id="score" data-tone="idle"><span id="score-n">--</span><small>%</small></div>
             <span class="v" id="score-sub">Human below 50%</span>
             <p class="status" id="status" aria-live="polite">Paste a sample above and press Run the bench.</p>
-            <button type="button" class="btn btn-line open-final" id="open-final" hidden>Open final text</button>
+            <button type="button" class="btn btn-line open-final has-menu" id="open-final" aria-haspopup="menu" aria-expanded="false" hidden>Open final text</button>
           </div>
           <div class="chart-wrap">
             <svg class="chart" id="chart" viewBox="0 0 640 280" role="img" aria-label="AI score by round"></svg>
@@ -293,6 +293,11 @@
     <span>To close it, press Ctrl+C in its Terminal window.</span>
   </div>
 </footer>
+
+<div class="open-menu" id="open-menu" role="menu" aria-label="Open the final text" hidden>
+  <button type="button" role="menuitem" data-how="file"><b>As a .txt file</b><span id="open-menu-app">Opens in TextEdit, read-only</span></button>
+  <button type="button" role="menuitem" data-how="page"><b>On this page</b><span>Shows the text here, to read or copy</span></button>
+</div>
 
 <dialog class="sheet" id="sheet" aria-labelledby="sheet-h">
   <div class="sheet-head">

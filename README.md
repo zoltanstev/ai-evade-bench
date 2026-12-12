@@ -91,7 +91,7 @@ This opens http://127.0.0.1:8800. Paste text or drop a `.txt` or `.md` file, pic
 
 - a live chart of each round's score, with Stop and Resume
 - one button for each command below
-- a card for each sample, with **Open final text** to read the rewritten text when a run finishes
+- a card for each sample, with **Open final text** to read the rewritten text when a run finishes, as a .txt file or right on the page
 - your remaining Sapling credits
 
 On a Mac, run `mac/install.sh` once to get the **Waterline app** in Applications. After that, the page starts on its own: open the app, or http://127.0.0.1:8800 from a bookmark, and macOS starts it. It quits by itself once nothing has been open for 10 minutes and no run is going. `mac/uninstall.sh` removes the app and the background service.
@@ -135,7 +135,7 @@ Everything is written to `results/`, which git ignores:
 
 ## Privacy
 
-Samples can be private, so the bench keeps their text off the screen. The terminal, the page and the chat command show only scores and counts. To read a final text, press **Open final text** on its card: it opens in TextEdit, read-only so the recorded result can't change by accident, without passing through the page. The text stays in `corpus/` and `results/` on your computer, and the only place it's sent is Sapling, for scoring. The page answers only on 127.0.0.1 and refuses requests from other websites. `.gitignore` keeps `corpus/`, `results/` and `.env` out of git.
+Samples can be private, so the bench keeps their text off the screen. The terminal, the page and the chat command show only scores and counts. To read a final text, press **Open final text** on its card and pick **As a .txt file** (it opens in TextEdit, read-only so the recorded result can't change by accident) or **On this page** (it shows in a panel you can copy from; closing the panel clears it). That panel is the only place the page shows sample text, and only when you ask. The text stays in `corpus/` and `results/` on your computer, and the only place it's sent is Sapling, for scoring. The page answers only on 127.0.0.1 and refuses requests from other websites. `.gitignore` keeps `corpus/`, `results/` and `.env` out of git.
 
 **AI assistants are kept out of the text too.** The folder tells AI coding assistants to leave `corpus/` (the samples), `results/` (everything the bench writes about them) and `.env` (your key) unread, and blocks the ones that a file can block:
 

@@ -10,7 +10,7 @@ The samples can be private, and the person may not want any of their text sent t
 - `results/`: everything the bench writes about them
 - `.env`: the Sapling API key
 
-Unread means by any route: file tools, `cat`, `head`, `grep`, `less`, editors, scripts that print the contents, or a copy made somewhere else. A file the person asks you to add as a sample is private too: pass its path to `./run.sh add` without opening it.
+Unread means by any route: file tools, `cat`, `head`, `grep`, `less`, editors, scripts that print the contents, a copy made somewhere else, or Waterline's "On this page" view of a final text (or its `/api/final`). A file the person asks you to add as a sample is private too: pass its path to `./run.sh add` without opening it.
 
 Work through the bench's commands instead. They print scores, counts and status, never sample text. Report those numbers. A provenance field the person didn't give (model, prompt, source and so on) is recorded as "not kept"; leave it at that.
 
